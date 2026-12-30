@@ -1,21 +1,10 @@
 import fs from "node:fs";
 import zlib from "node:zlib";
 import { performance } from "node:perf_hooks";
+import { ImageResponse, createRenderer } from "./src-js/index.js";
 
 const WASM_PATH = "dist/blood_og.wasm";
-const TEMPLATE_PATH = "assets/out/template.bin";
-const PALETTE_PATH = "assets/out/palette.bin";
-const ATLAS_PATH = "assets/out/atlas.bin";
-
-const WIDTH = 1200;
-const HEIGHT = 630;
-const ROW_STRIDE = 1 + WIDTH;
-const RAW_LEN = HEIGHT * ROW_STRIDE; // 756,630
-const PALETTE_LEN = 768;
-const OUT_CAP = 800 * 1024;
-const PAYLOAD_CAP = 2048;
-const CRC_TABLE_U32 = 256;
-const HASH_U32 = 8192;
+const OUT_DIR = "assets/out";
 
 const CRC_TABLE = new Uint32Array(256);
 for (let i = 0; i < 256; i++) {
@@ -30,7 +19,7 @@ function crc32(bytes) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-function verifyPng(png, label) {
+function verifyPng(png, width, height, label) {
   const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   for (let i = 0; i < 8; i++) {
     if (png[i] !== sig[i]) throw new Error(`${label}: bad PNG signature at byte ${i}`);
@@ -69,135 +58,62 @@ function verifyPng(png, label) {
     pos = dataEnd + 4;
   }
 
-  if (!ihdr || ihdr.width !== WIDTH || ihdr.height !== HEIGHT || ihdr.bitDepth !== 8 || ihdr.colorType !== 3) {
+  if (!ihdr || ihdr.width !== width || ihdr.height !== height || ihdr.bitDepth !== 8 || ihdr.colorType !== 3) {
     throw new Error(`${label}: invalid IHDR ${JSON.stringify(ihdr)}`);
   }
-  if (plteLen !== 768) throw new Error(`${label}: expected 256-entry PLTE (768 B), got ${plteLen}`);
+  if (plteLen !== 768) throw new Error(`${label}: expected 768-byte PLTE, got ${plteLen}`);
   if (!sawIend || pos !== png.length) throw new Error(`${label}: missing IEND or trailing bytes`);
 
+  const rowStride = width + 1;
+  const expectedLen = height * rowStride;
   const inflated = zlib.inflateSync(Buffer.concat(idatParts.map((p) => Buffer.from(p))));
-  if (inflated.length !== RAW_LEN) throw new Error(`${label}: inflated len ${inflated.length} != ${RAW_LEN}`);
-  for (let y = 0; y < HEIGHT; y++) {
-    if (inflated[y * ROW_STRIDE] !== 0) throw new Error(`${label}: non-zero filter byte at row ${y}`);
+  if (inflated.length !== expectedLen) throw new Error(`${label}: inflated len ${inflated.length} != ${expectedLen}`);
+  for (let y = 0; y < height; y++) {
+    if (inflated[y * rowStride] !== 0) throw new Error(`${label}: non-zero filter byte at row ${y}`);
   }
-}
-
-const enc = new TextEncoder();
-function encodePayload(card) {
-  const fields = [
-    card.eyebrow ?? "",
-    card.subtitle ?? "",
-    card.title ?? "",
-    card.description ?? "",
-    card.pills?.[0] ?? "",
-    card.pills?.[1] ?? "",
-    card.pills?.[2] ?? "",
-    card.statLabel ?? "",
-    card.host ?? "",
-  ].map((s) => enc.encode(s));
-
-  let total = 0;
-  for (const f of fields) total += 2 + f.length;
-  const buf = new Uint8Array(total);
-  const view = new DataView(buf.buffer);
-  let pos = 0;
-  for (const f of fields) {
-    view.setUint16(pos, f.length, true);
-    buf.set(f, pos + 2);
-    pos += 2 + f.length;
-  }
-  return buf;
 }
 
 const SAMPLES = [
   {
     name: "bangalore",
-    eyebrow: "COMMUNITY DOSSIER",
-    subtitle: "Bangalore",
-    title: "r/bangalore",
-    description:
-      "News, city questions, local recommendations, and daily discussion from Bengaluru residents across tech, traffic, food, and events.",
-    pills: ["Karnataka", "City", "English"],
-    statLabel: "820K members",
-    host: "indiansubreddits.com",
+    values: {
+      eyebrow: "COMMUNITY DOSSIER",
+      subtitle: "Bangalore",
+      title: "r/bangalore",
+      description:
+        "News, city questions, local recommendations, and daily discussion from Bengaluru residents across tech, traffic, food, and events.",
+      pills: ["Karnataka", "City", "English"],
+      statLabel: "820K members",
+      host: "indiansubreddits.com",
+    },
   },
   {
     name: "long",
-    eyebrow: "REVIEWED DIRECTORY",
-    subtitle: "",
-    title: "Find active Indian communities on Reddit.",
-    description:
-      "A curated, searchable index of India-focused subreddits across cities, states, languages, study, and careers.",
-    pills: ["Regions", "Languages", "Study & Work"],
-    statLabel: "Verified index",
-    host: "indiansubreddits.com",
+    values: {
+      eyebrow: "REVIEWED DIRECTORY",
+      subtitle: "",
+      title: "Find active Indian communities on Reddit.",
+      description:
+        "A curated, searchable index of India-focused subreddits across cities, states, languages, study, and careers.",
+      pills: ["Regions", "Languages", "Study & Work"],
+      statLabel: "Verified index",
+      host: "indiansubreddits.com",
+    },
   },
   {
     name: "nsfw",
-    eyebrow: "18+ · COMMUNITY",
-    subtitle: "Late-night discussion",
-    title: "r/indiagamingafterdark",
-    description:
-      "Mature discussions, game nights, hardware troubleshooting, and candid reviews for adult Indian gamers.",
-    pills: ["Gaming", "18+", "Community"],
-    statLabel: "48.2K members",
-    host: "indiansubreddits.com",
+    values: {
+      eyebrow: "18+ · COMMUNITY",
+      subtitle: "Late-night discussion",
+      title: "r/indiagamingafterdark",
+      description:
+        "Mature discussions, game nights, hardware troubleshooting, and candid reviews for adult Indian gamers.",
+      pills: ["Gaming", "18+", "Community"],
+      statLabel: "48.2K members",
+      host: "indiansubreddits.com",
+    },
   },
 ];
-
-function createRuntime(wasmModule, templateBytes, paletteBytes, atlasBytes) {
-  const instance = new WebAssembly.Instance(wasmModule, {});
-  const e = instance.exports;
-  if (typeof e.__wasm_call_ctors === "function") e.__wasm_call_ctors();
-
-  const alloc = (bytes) => {
-    const ptr = e.blood_alloc(bytes, 16) >>> 0;
-    if (ptr === 0) throw new Error(`blood_alloc(${bytes}) failed`);
-    return ptr;
-  };
-
-  const rawPtr = alloc(RAW_LEN);
-  const tplPtr = alloc(templateBytes.length);
-  const palPtr = alloc(paletteBytes.length);
-  const atlasPtr = alloc(atlasBytes.length);
-  const payloadPtr = alloc(PAYLOAD_CAP);
-  const outPtr = alloc(OUT_CAP);
-  const crcPtr = alloc(CRC_TABLE_U32 * 4);
-  const hashPtr = alloc(HASH_U32 * 4);
-
-  new Uint8Array(e.memory.buffer, tplPtr, templateBytes.length).set(templateBytes);
-  new Uint8Array(e.memory.buffer, palPtr, paletteBytes.length).set(paletteBytes);
-  new Uint8Array(e.memory.buffer, atlasPtr, atlasBytes.length).set(atlasBytes);
-  e.og_init_crc_table(crcPtr, CRC_TABLE_U32);
-
-  return {
-    memBytes: () => e.memory.buffer.byteLength,
-    render(payload) {
-      new Uint8Array(e.memory.buffer, payloadPtr, payload.length).set(payload);
-      const len =
-        e.og_render_card(
-          rawPtr,
-          RAW_LEN,
-          tplPtr,
-          templateBytes.length,
-          palPtr,
-          paletteBytes.length,
-          atlasPtr,
-          atlasBytes.length,
-          payloadPtr,
-          payload.length,
-          outPtr,
-          OUT_CAP,
-          crcPtr,
-          CRC_TABLE_U32,
-          hashPtr,
-          HASH_U32,
-        ) >>> 0;
-      if (len === 0) throw new Error("og_render_card returned 0");
-      return new Uint8Array(e.memory.buffer, outPtr, len).slice();
-    },
-  };
-}
 
 function stats(samples) {
   const s = [...samples].sort((a, b) => a - b);
@@ -206,57 +122,66 @@ function stats(samples) {
 }
 
 const wasmBytes = fs.readFileSync(WASM_PATH);
-const templateBytes = fs.readFileSync(TEMPLATE_PATH);
-const paletteBytes = fs.readFileSync(PALETTE_PATH);
-const atlasBytes = fs.readFileSync(ATLAS_PATH);
-const wasmModule = new WebAssembly.Module(wasmBytes);
+const template = fs.readFileSync(`${OUT_DIR}/template.bin`);
+const palette = fs.readFileSync(`${OUT_DIR}/palette.bin`);
+const atlas = fs.readFileSync(`${OUT_DIR}/atlas.bin`);
+const manifest = fs.readFileSync(`${OUT_DIR}/manifest.bin`);
+const meta = JSON.parse(fs.readFileSync(`${OUT_DIR}/meta.json`, "utf8"));
+const wasm = new WebAssembly.Module(wasmBytes);
 
-console.log(`=== blood-og Step 2 Benchmark ===`);
+const compiled = { wasm, template, palette, atlas, manifest, meta };
+
+console.log(`=== blood-og Generic Library Benchmark ===`);
 console.log(`Wasm binary  : ${wasmBytes.length.toLocaleString()} B raw / ${zlib.gzipSync(wasmBytes).length.toLocaleString()} B gzip`);
-console.log(`template.bin : ${templateBytes.length.toLocaleString()} B raw / ${zlib.gzipSync(templateBytes).length.toLocaleString()} B gzip`);
-console.log(`palette.bin  : ${paletteBytes.length.toLocaleString()} B raw`);
-console.log(`atlas.bin    : ${atlasBytes.length.toLocaleString()} B raw / ${zlib.gzipSync(atlasBytes).length.toLocaleString()} B gzip`);
-const totalGz =
-  zlib.gzipSync(wasmBytes).length +
-  zlib.gzipSync(templateBytes).length +
-  zlib.gzipSync(paletteBytes).length +
-  zlib.gzipSync(atlasBytes).length;
-console.log(`Total gzip   : ${totalGz.toLocaleString()} B\n`);
+console.log(`template.bin : ${template.length.toLocaleString()} B raw / ${zlib.gzipSync(template).length.toLocaleString()} B gzip`);
+console.log(`palette.bin  : ${palette.length.toLocaleString()} B raw`);
+console.log(`atlas.bin    : ${atlas.length.toLocaleString()} B raw / ${zlib.gzipSync(atlas).length.toLocaleString()} B gzip`);
+console.log(`manifest.bin : ${manifest.length.toLocaleString()} B raw (${meta.slots.length} slots)\n`);
 
 fs.mkdirSync("dist", { recursive: true });
-const encodedSamples = SAMPLES.map((s) => ({ ...s, payload: encodePayload(s) }));
 
-// Cold render (fresh instance + asset copy + CRC init + first card)
+// Cold render via ImageResponse
+const coldCompiled = { ...compiled };
 const tCold0 = performance.now();
-const coldRt = createRuntime(wasmModule, templateBytes, paletteBytes, atlasBytes);
-const coldPng = coldRt.render(encodedSamples[0].payload);
+const coldRes = new ImageResponse(coldCompiled, SAMPLES[0].values, { timingHeaders: true });
+const coldPng = new Uint8Array(await coldRes.arrayBuffer());
 const tCold = performance.now() - tCold0;
-verifyPng(coldPng, "cold-bangalore");
+verifyPng(coldPng, meta.width, meta.height, "cold-bangalore");
+if (coldRes.headers.get("content-type") !== "image/png") {
+  throw new Error(`Expected image/png content-type, got ${coldRes.headers.get("content-type")}`);
+}
 
-// Verify & save all 3 sample cards
-const rt = createRuntime(wasmModule, templateBytes, paletteBytes, atlasBytes);
-const memBefore = rt.memBytes();
+// Verify & save all 3 sample cards + 1 debug card
+const renderer = createRenderer(compiled);
+const memBefore = renderer.memoryBytes();
 
-console.log(`Sample cards:`);
-for (const s of encodedSamples) {
-  const png = rt.render(s.payload);
-  verifyPng(png, s.name);
-  const outPath = `dist/card-${s.name}.png`;
+console.log(`Sample cards (via ImageResponse):`);
+for (const s of SAMPLES) {
+  const res = new ImageResponse(compiled, s.values, { renderer, timingHeaders: true });
+  const png = new Uint8Array(await res.arrayBuffer());
+  verifyPng(png, meta.width, meta.height, s.name);
+  const outPath = `dist/lib-${s.name}.png`;
   fs.writeFileSync(outPath, png);
   console.log(`  ${s.name.padEnd(10)}: ${png.length.toLocaleString().padStart(6)} B  (PASS -> ${outPath})`);
 }
 
-// Warm benchmark across alternating realistic cards
+const dbgRes = new ImageResponse(compiled, SAMPLES[0].values, { renderer, debug: true });
+const dbgPng = new Uint8Array(await dbgRes.arrayBuffer());
+verifyPng(dbgPng, meta.width, meta.height, "debug-bangalore");
+fs.writeFileSync("dist/lib-bangalore-debug.png", dbgPng);
+console.log(`  debug     : ${dbgPng.length.toLocaleString().padStart(6)} B  (PASS -> dist/lib-bangalore-debug.png)`);
+
+// Warm benchmark across alternating cards
 const WARMUP = 20;
 const ITERS = 200;
-for (let i = 0; i < WARMUP; i++) rt.render(encodedSamples[i % encodedSamples.length].payload);
+for (let i = 0; i < WARMUP; i++) renderer.render(SAMPLES[i % SAMPLES.length].values);
 const times = [];
 for (let i = 0; i < ITERS; i++) {
   const t0 = performance.now();
-  rt.render(encodedSamples[i % encodedSamples.length].payload);
+  renderer.render(SAMPLES[i % SAMPLES.length].values);
   times.push(performance.now() - t0);
 }
-const memAfter = rt.memBytes();
+const memAfter = renderer.memoryBytes();
 const st = stats(times);
 
 console.log(`\nLinear memory: ${(memBefore / 1024).toFixed(0)} KB -> ${(memAfter / 1024).toFixed(0)} KB (growth: ${memAfter - memBefore} B)`);

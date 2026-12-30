@@ -1,0 +1,13 @@
+{
+  "width": 1200,
+  "height": 630,
+  "slots": [
+    "eyebrow",
+    "subtitle",
+    "title",
+    "description",
+    "pills",
+    "statLabel",
+    "host"
+  ]
+}

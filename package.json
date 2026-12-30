@@ -1,8 +1,23 @@
 {
   "name": "blood-og",
-  "private": true,
+  "version": "0.1.0",
+  "private": false,
   "type": "module",
+  "bin": {
+    "blood-og": "./bin/blood-og.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./src-js/index.d.ts",
+      "import": "./src-js/index.js"
+    },
+    "./build": {
+      "types": "./src-js/build.d.ts",
+      "import": "./src-js/build.js"
+    }
+  },
   "scripts": {
+    "compile:example": "node bin/blood-og.mjs compile examples/indian-subreddits.config.mjs --out assets/out",
     "build:wasm": "PATH=\"/usr/lib/llvm-19/bin:$PATH\" ~/.blood/bin/blood build blood_og --target wasm32-unknown-unknown --emit cdylib --release -o dist/blood_og.wasm",
     "check": "~/.blood/bin/blood check",
     "bench": "bun bench.mjs",

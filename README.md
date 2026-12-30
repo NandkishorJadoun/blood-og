@@ -1,88 +1,119 @@
 # blood-og
 
-A fast, purpose-built Open Graph (1200×630) indexed-PNG renderer written in [Blood](https://blood-lang.org) and compiled to `wasm32`, designed to stay well inside Cloudflare Workers' Free-plan **10 ms CPU time limit**.
+A standalone, reusable Open Graph (`1200×630`) indexed-PNG library with [`workers-og`](https://github.com/kvnang/workers-og)-inspired ergonomics, powered by a data-driven [Blood](https://blood-lang.org) → `wasm32` blitter and fast LZ77 PNG encoder.
 
-## Architecture
+Designed to stay well inside Cloudflare Workers' Free-plan **10 ms CPU time limit** (**`2 ms` warm median CPU** in production Observability vs. `~1,034 ms` avg CPU / `~92%` `exceededCpu` for `workers-og`).
 
-Replaces heavy HTML/SVG pipelines (`workers-og` = Satori + `@resvg/resvg-wasm`, ~1,034 ms avg CPU and ~92% `exceededCpu` on `indian-subreddits`) with a zero-allocation template blitter:
+See [DESIGN.md](./DESIGN.md) for the binary manifest/asset format and explicit non-goals.
 
-1. **Build time (`scripts/pack-assets.mjs`):**
-   - Decodes `Newsreader 600`, `Plus Jakarta Sans 400`, and `IBM Plex Mono 500` `.woff` files to SFNT (exact `hmtx`/`cmap` advance widths).
-   - Rasterizes static card chrome (cream `#f7f4ee` page + radial glow, 1080×538 rounded `#fffdf9` card, border, drop shadow, `r/` badge, `"Indian Subreddits"`, footer divider) into `assets/out/template.bin` (`756,630 B`, `6,440 B` gzip, filter byte `0` baked into col 0 of every row).
-   - Builds `assets/out/palette.bin` (`768 B`, 256 RGB entries): 8 pre-blended **16-step anti-aliasing ramps** + 7 exact solid tokens + 86 quantized chrome colors.
-   - Pre-rasterizes printable ASCII `0x20–0x7E` + `·` + `…` across all 7 font/size slots into 4-bit alpha `assets/out/atlas.bin` (`157,988 B`, `57,204 B` gzip).
-2. **Request time (`src/og.blood` → `dist/blood_og.wasm`):**
-   - Copies `template.bin` into a reusable `756,630 B` canvas buffer (zero per-request heap allocation).
-   - Parses a compact 9-field `u16` LE length-prefixed binary payload (`eyebrow`, `subtitle`, `title`, `description`, `pill0..2`, `statLabel`, `host`).
-   - Draws rounded pills and word-wraps/blits 4-bit glyphs via single-instruction 16-entry palette LUT lookups (zero alpha math).
-   - Encodes an 8-bit indexed PNG (color type 3, filter type 0, IEEE CRC-32 LUT, chunked Adler-32, fast LZ77 + fixed-Huffman deflate).
+## Usage
 
-## Step 2 Benchmark Results (Real `indian-subreddits` Card)
+### 1. Compile a template at build time (`blood-og/build` or CLI)
+
+```sh
+node bin/blood-og.mjs compile examples/indian-subreddits.config.mjs --out assets/out
+```
+
+Or programmatically with `loadGoogleFont` + `compileTemplate`:
+
+```js
+import { compileTemplate, loadGoogleFont } from "blood-og/build";
+
+const font = await loadGoogleFont({ family: "Newsreader", weight: 600 });
+const assets = await compileTemplate({
+  width: 1200,
+  height: 630,
+  templateSvg: "<svg ...>...</svg>",
+  fonts: { newsreader: font },
+  fontSlots: { title: { font: "newsreader", size: 60, weight: 600, lineHeight: 65 } },
+  ramps: { inkOnSurface: { fg: "#181615", bg: "#fffdf9" } },
+  solids: { surface: "#fffdf9", accent: "#c8431a" },
+  slots: [
+    { name: "title", kind: "text", font: "title", ramp: "inkOnSurface", x: 108, y: 200, maxWidth: 984, maxLines: 2 },
+  ],
+});
+assets.writeTo("assets/out"); // template.bin, palette.bin, atlas.bin, manifest.bin, meta.json, index.js, index.d.ts
+```
+
+### 2. Render in a Cloudflare Worker (`blood-og`)
+
+```js
+import wasm from "./dist/blood_og.wasm";
+import { bindWasm } from "./assets/out/index.js";
+import { ImageResponse } from "blood-og";
+
+const compiled = bindWasm(wasm);
+
+export default {
+  async fetch(request) {
+    return new ImageResponse(
+      compiled,
+      {
+        eyebrow: "COMMUNITY DOSSIER",
+        subtitle: "Bangalore",
+        title: "r/bangalore",
+        description: "News, city questions, local recommendations, and daily discussion.",
+        pills: ["Karnataka", "City", "English"],
+        statLabel: "820K members",
+        host: "indiansubreddits.com",
+      },
+      {
+        debug: false,
+        timingHeaders: true,
+        headers: { "cache-control": "public, max-age=3600, s-maxage=86400" },
+      },
+    );
+  },
+};
+```
+
+## Benchmarks (Generic Manifest-Driven Library)
 
 Built with **Blood `0.0.28`** (`#de7e0ab5`).
 
 | Artifact | Raw | Gzip |
 |---|---:|---:|
-| `dist/blood_og.wasm` | 19,188 B | 8,281 B |
+| `dist/blood_og.wasm` | 26,048 B | 10,909 B |
 | `assets/out/template.bin` | 756,630 B | 6,440 B |
 | `assets/out/palette.bin` | 768 B | ~587 B |
 | `assets/out/atlas.bin` | 157,988 B | 57,204 B |
-| **Total Worker Upload** | **917.22 KiB** | **74.55 KiB** |
+| `assets/out/manifest.bin` | 316 B | ~200 B |
+| **Total Worker Upload** | **926.90 KiB** | **78.51 KiB** |
 
 Linear memory growth across 220 local renders: **0 B** (`3,520 KB` → `3,520 KB`).
 
-### Sample Output PNGs
-
-| Sample | Dimensions | Size | Validation |
-|---|---|---:|---|
-| `bangalore` (short title, subtitle, 3 pills, 134-char desc) | 1200×630 8-bit indexed | 26,626 B | PASS |
-| `long` (wrapping/44px title, no subtitle, 3 pills) | 1200×630 8-bit indexed | 26,991 B | PASS |
-| `nsfw` (`18+ · COMMUNITY` eyebrow, 20+ char title, 3 pills) | 1200×630 8-bit indexed | 26,829 B | PASS |
-
-### Local Benchmarks
+### Local Benchmarks (`indian-subreddits` fixture via `ImageResponse`)
 
 | Runtime | Cold | Warm Median | p95 | Min | Max |
 |---|---:|---:|---:|---:|---:|
-| Bun (JSC) | 22.131 ms | 1.010 ms | 1.124 ms | 0.978 ms | 3.587 ms |
-| Node (V8) | 4.383 ms | **0.957 ms** | 1.189 ms | 0.930 ms | 1.733 ms |
+| Bun (JSC) | 22.334 ms | 1.031 ms | 1.218 ms | 0.969 ms | 2.458 ms |
+| Node (V8) | 8.171 ms | **0.987 ms** | 1.093 ms | 0.938 ms | 2.345 ms |
 
-### Real Cloudflare Workers Benchmark (`blood-og-bench.2006.workers.dev`, Version `a3867595`, FRA)
+Sample PNGs: `bangalore` (`26,631 B`), `long` (`26,990 B`), `nsfw` (`26,833 B`), `debug` (`26,600 B`).
 
-26 logged requests across 5 dynamic community payloads via `cf o11y telemetry query`:
+### Real Cloudflare Workers Observability (`blood-og-bench.2006.workers.dev`, Version `f0e76cdc`, FRA)
 
-- **Outcome:** **`26/26 ok`**, **`0 exceededCpu` (0.0%)**
-- **Overall CPU:** `min=2 ms`, `median=4 ms`, `p95=12 ms`, `max=13 ms`, `mean=5.27 ms`
-- **Warm (`cold=0`, 14 samples):** **`2 ms` median** (10× `2 ms`, 2× `3 ms`, 1× `4 ms`, `wallTimeMs: 2–4 ms`)
-- **Cold (`cold=1`, 11+ samples including asset copy + CRC init):** `6–13 ms` CPU (median `8 ms`, all `outcome: ok`)
+23 logged invocations across 5 dynamic community payloads (including `debug=1`):
 
-Step 2 stays comfortably under the 10 ms Free-plan CPU limit on warm requests (**~517× faster** than `workers-og`'s ~1,034 ms avg CPU).
+- **`$workers.outcome`:** **`23/23 ok`**, **`0 exceededCpu` (0.0%)**
+- **CPU time:** **`min=1 ms`**, **`median=2 ms`**, **`p95=5 ms`**, `max=14 ms` (cold #1), **`mean=2.91 ms`**
+- **Warm requests (`22/23`):** 1× `1 ms`, 14× `2 ms`, 3× `3 ms`, 2× `4 ms`, 1× `5 ms`
 
-## Step 1 Benchmark History (Blank Card Baseline)
+### Comparison vs. Previous Milestones
 
-- `0.0.28` local deflate (Node V8): `0.588 ms` warm median (`8,317 B` PNG)
-- `0.0.28` Cloudflare Worker deflate: `2–3 ms` warm CPU, `5–10 ms` cold CPU, `12/12 ok`
+| Milestone | Wasm (raw) | Node V8 warm median | Worker warm CPU median | `exceededCpu` |
+|---|---:|---:|---:|---:|
+| Step 1 (blank card baseline) | 16,838 B | 0.588 ms | 2–3 ms | 0% |
+| Step 2 (hardcoded `indian-subreddits`) | 19,188 B | 0.957 ms | 2 ms | 0% |
+| **Step 3 (generic manifest library)** | **26,048 B** | **0.987 ms** | **2 ms** | **0%** |
 
 ## Commands
 
 ```sh
-# Pack static template.bin, palette.bin, atlas.bin
-node scripts/pack-assets.mjs
-
-# Typecheck & compile Blood -> wasm32
-PATH="/usr/lib/llvm-19/bin:$PATH" ~/.blood/bin/blood check
-pnpm run build:wasm
-
-# Verify PNG outputs & benchmark locally
-pnpm run bench       # Bun (JSC)
-pnpm run bench:node  # Node (V8)
-
-# Cloudflare Workers harness (via cf CLI)
-cf dev
-cf deploy
+pnpm run compile:example   # Compile examples/indian-subreddits.config.mjs -> assets/out
+pnpm run build:wasm        # Compile Blood -> dist/blood_og.wasm
+pnpm run bench             # Bun (JSC) local verification & benchmark
+pnpm run bench:node        # Node (V8) local verification & benchmark
+cf dev                     # Local Workers dev server
+cf deploy                  # Deploy blood-og-bench test Worker
 ```
-
-## Local Toolchain
-
-- `blood` (`~/.blood/bin/blood`, `0.0.28`)
-- `wasm-ld` (`/usr/lib/llvm-19/bin/wasm-ld` or `/usr/bin/wasm-ld-19`)
-- `cf` CLI (`v1.4.0`)
