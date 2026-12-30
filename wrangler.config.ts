@@ -4,9 +4,12 @@ export default defineWranglerConfig({
 	rules: [
 		{
 			type: "CompiledWasm",
-			globs: [
-				"**/*.wasm",
-			],
+			globs: ["**/*.wasm"],
+			fallthrough: true,
+		},
+		{
+			type: "Data",
+			globs: ["**/*.bin"],
 			fallthrough: true,
 		},
 	],

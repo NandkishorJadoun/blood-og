@@ -1,18 +1,21 @@
 namespace blood_og
 
-// Step 1 PNG encoder for 1200x630 8-bit indexed PNG (color type 3, filter 0 None).
-// Uses caller-owned reusable buffers (allocated once in Wasm linear memory at isolate init)
-// so per-request rendering performs zero heap allocations.
+// Step 2 Open Graph (1200x630) 8-bit indexed PNG renderer matching indian-subreddits.
 //
-// Scanline buffer layout (`raw`):
-//   HEIGHT rows * (1 filter byte + WIDTH pixel bytes) = 630 * 1201 = 756,630 bytes.
-//   Byte 0 of every row is PNG filter type 0 (None). This eliminates row/col division
-//   in Adler-32, stored IDAT, and LZ77 deflate.
+// Zero per-request heap allocations:
+//   - Caller allocates `raw` (756,630 B), `out` (800 KB), `crc_table` (256 u32),
+//     and `hash` (8192 u32) once per isolate.
+//   - Immutable `template.bin` (756,630 B), `palette.bin` (768 B), and `atlas.bin`
+//     (~158 KB) are loaded into Wasm linear memory once per isolate.
+//   - Each request copies `template` -> `raw`, draws rounded pills & blits 4-bit
+//     glyphs through pre-blended 16-entry palette ramps (zero alpha math), and
+//     encodes an 8-bit indexed PNG with fast LZ77 + fixed-Huffman deflate.
 
 pub const WIDTH: u64 = 1200
 pub const HEIGHT: u64 = 630
-pub const ROW_STRIDE: u64 = 1201 // 1 + WIDTH
+pub const ROW_STRIDE: u64 = 1201 // 1 filter byte (0) + WIDTH pixels
 pub const RAW_LEN: u64 = 756630 // HEIGHT * ROW_STRIDE
+pub const PALETTE_LEN: u64 = 768 // 256 RGB triplets
 
 const HASH_BITS: u32 = 13u32 // 8192-entry hash table (32 KB)
 const HASH_SIZE: u64 = 8192
@@ -20,15 +23,74 @@ const HASH_MASK: u32 = 8191u32
 const WINDOW_SIZE: u64 = 32768
 const MAX_MATCH: u64 = 258
 
-// Color indices into PLTE (4 entries: background, card fill, card border, accent bar)
-const IDX_BG: u8 = 0
-const IDX_CARD: u8 = 1
-const IDX_BORDER: u8 = 2
-const IDX_ACCENT: u8 = 3
+// Palette layout (matches scripts/pack-assets.mjs)
+const RAMP_INK_ON_SURFACE: u32 = 0u32 // 0..15
+const RAMP_MUTED_ON_SURFACE: u32 = 16u32 // 16..31
+const RAMP_ACCENT_ON_SURFACE: u32 = 32u32 // 32..47
+const RAMP_ACCENT_ON_SOFT: u32 = 48u32 // 48..63
+const RAMP_INK_ON_PAGE: u32 = 64u32 // 64..79
+const RAMP_LINE_ON_SURFACE: u32 = 80u32 // 80..95
+const RAMP_SOFT_ON_SURFACE: u32 = 96u32 // 96..111
+const RAMP_PAGE_ON_SURFACE: u32 = 112u32 // 112..127
+
+const IDX_PAGE: u8 = 128u8
+const IDX_SURFACE: u8 = 129u8
+const IDX_LINE: u8 = 130u8
+const IDX_LINE_SOFT: u8 = 131u8
+const IDX_ACCENT: u8 = 132u8
+const IDX_ACCENT_SOFT: u8 = 133u8
+const IDX_ON_ACCENT: u8 = 134u8
+
+// Atlas font slot indices (matches scripts/pack-assets.mjs)
+const FONT_TITLE_60: u64 = 0
+const FONT_TITLE_52: u64 = 1
+const FONT_TITLE_44: u64 = 2
+const FONT_DESC_25: u64 = 3
+const FONT_MONO_15: u64 = 4
+const FONT_MONO_16: u64 = 5
+const FONT_MONO_17: u64 = 6
+
+// Card inner bounds (1080x538 centered at (60, 46), padding 40px/48px)
+const CONTENT_X: i64 = 108
+const CONTENT_RIGHT: i64 = 1092
+const CONTENT_W: i64 = 984
+const HEADER_CY: i64 = 108
+const MID_TOP: i64 = 148
+const MID_BOTTOM: i64 = 478
+const FOOTER_CY: i64 = 522
 
 // ---------------------------------------------------------------------------
-// Low-level integer writers
+// Low-level little-endian readers & big-endian writers
 // ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn rd_u16_le(data: [u8], pos: u64) -> u32 {
+    data[pos].to_u32() | (data[pos + 1].to_u32() << 8u32)
+}
+
+@overflow(wrap)
+fn rd_i16_le(data: [u8], pos: u64) -> i64 {
+    let v = rd_u16_le(data, pos)
+    if (v & 0x8000u32) != 0u32 {
+        (v.to_i64()) - 65536
+    } else {
+        v.to_i64()
+    }
+}
+
+@overflow(wrap)
+fn rd_i8(data: [u8], pos: u64) -> i64 {
+    let v = data[pos].to_i64()
+    if v >= 128 { v - 256 } else { v }
+}
+
+@overflow(wrap)
+fn rd_u32_le(data: [u8], pos: u64) -> u32 {
+    data[pos].to_u32()
+        | (data[pos + 1].to_u32() << 8u32)
+        | (data[pos + 2].to_u32() << 16u32)
+        | (data[pos + 3].to_u32() << 24u32)
+}
 
 @overflow(wrap)
 fn put_u32_be(mut dst: [u8], pos: u64, val: u32) -> u64 {
@@ -39,15 +101,8 @@ fn put_u32_be(mut dst: [u8], pos: u64, val: u32) -> u64 {
     pos + 4
 }
 
-@overflow(wrap)
-fn put_u16_le(mut dst: [u8], pos: u64, val: u32) -> u64 {
-    dst[pos] = (val & 0xffu32).to_u8()
-    dst[pos + 1] = ((val >> 8u32) & 0xffu32).to_u8()
-    pos + 2
-}
-
 // ---------------------------------------------------------------------------
-// CRC-32 (IEEE 802.3 lookup table)
+// CRC-32 & Adler-32
 // ---------------------------------------------------------------------------
 
 @export("og_init_crc_table")
@@ -84,10 +139,6 @@ fn crc32_chunk(table: [u32], data: [u8], type_start: u64, end: u64) -> u32 {
     c ^ 0xFFFFFFFFu32
 }
 
-// ---------------------------------------------------------------------------
-// Adler-32 (contiguous scanline stream, mod every 5552 bytes)
-// ---------------------------------------------------------------------------
-
 @overflow(wrap)
 fn adler32_bytes(data: [u8], len: u64) -> u32 {
     let base: u32 = 65521u32
@@ -111,65 +162,85 @@ fn adler32_bytes(data: [u8], len: u64) -> u32 {
 }
 
 // ---------------------------------------------------------------------------
-// Scene drawing into contiguous scanline buffer (filter 0 + 1200 pixels/row)
+// Drawing primitives: rounded rect (fill + optional 1px border) & glyph blit
 // ---------------------------------------------------------------------------
 
 @overflow(wrap)
-fn draw_scene(mut raw: [u8]) {
-    // 1. Flat background + filter byte 0 at start of each row.
-    for i in 0u64..RAW_LEN {
-        raw[i] = IDX_BG
+fn set_px(mut raw: [u8], x: i64, y: i64, color: u8) {
+    if x >= 0 && x < WIDTH.to_i64() && y >= 0 && y < HEIGHT.to_i64() {
+        raw[y.to_u64() * ROW_STRIDE + 1 + x.to_u64()] = color
     }
-    for y in 0u64..HEIGHT {
-        raw[y * ROW_STRIDE] = 0u8
-    }
+}
 
-    // 2. Centered rounded rectangle card with 4px border and top accent bar.
-    let x0: i64 = 80
-    let y0: i64 = 60
-    let x1: i64 = 1120
-    let y1: i64 = 570
-    let radius: i64 = 24
-    let border: i64 = 4
-    let r2: i64 = radius * radius
-    let ir: i64 = radius - border
-    let ir2: i64 = ir * ir
-
+// Draw a rounded rectangle with smooth 4-pixel-corner coverage approximated
+// using the pre-blended 16-entry AA ramp against `surface`.
+@overflow(wrap)
+fn draw_rounded_rect(
+    mut raw: [u8],
+    x0: i64,
+    y0: i64,
+    w: i64,
+    h: i64,
+    radius: i64,
+    fill_idx: u8,
+    fill_aa_ramp: u32,
+    border_idx: u8,
+    border_aa_ramp: u32,
+    has_border: bool,
+) {
+    let x1 = x0 + w
+    let y1 = y0 + h
     for y in y0..y1 {
-        let row = y.to_u64() * ROW_STRIDE + 1 // +1 skips filter byte
-        let dy_top = y0 + radius - y
-        let dy_bot = y - (y1 - radius - 1)
+        let row = y.to_u64() * ROW_STRIDE + 1
+        let dy_top = y0 + radius - 1 - y
+        let dy_bot = y - (y1 - radius)
         let dy = if dy_top > 0 { dy_top } else if dy_bot > 0 { dy_bot } else { 0 }
-        let dy2 = dy * dy
 
         if dy == 0 {
-            // Fast path: straight middle rows (no corner rounding math per pixel)
-            let fill = if y < y0 + 18 { IDX_ACCENT } else { IDX_CARD }
-            for x in x0..(x0 + border) {
-                raw[row + x.to_u64()] = IDX_BORDER
-            }
-            for x in (x0 + border)..(x1 - border) {
-                raw[row + x.to_u64()] = fill
-            }
-            for x in (x1 - border)..x1 {
-                raw[row + x.to_u64()] = IDX_BORDER
+            if has_border && (y == y0 || y == y1 - 1) {
+                for x in x0..x1 {
+                    raw[row + x.to_u64()] = border_idx
+                }
+            } else if has_border {
+                raw[row + x0.to_u64()] = border_idx
+                for x in (x0 + 1)..(x1 - 1) {
+                    raw[row + x.to_u64()] = fill_idx
+                }
+                raw[row + (x1 - 1).to_u64()] = border_idx
+            } else {
+                for x in x0..x1 {
+                    raw[row + x.to_u64()] = fill_idx
+                }
             }
         } else {
+            let dy_f = dy * 256
+            let r_outer = radius * 256
+            let r_inner = (radius - 1) * 256
             for x in x0..x1 {
-                let dx_left = x0 + radius - x
-                let dx_right = x - (x1 - radius - 1)
+                let dx_left = x0 + radius - 1 - x
+                let dx_right = x - (x1 - radius)
                 let dx = if dx_left > 0 { dx_left } else if dx_right > 0 { dx_right } else { 0 }
-                let d2 = dx * dx + dy2
-                if d2 <= r2 {
-                    let in_border = x < x0 + border || x >= x1 - border || y < y0 + border || y >= y1 - border || (dx > 0 && dy > 0 && d2 > ir2)
-                    let color = if in_border {
-                        IDX_BORDER
-                    } else if y < y0 + 18 {
-                        IDX_ACCENT
+                let d2 = dx * dx * 65536 + dy_f * dy_f
+                // Compare against (r - 0.5)^2 and (r + 0.5)^2 for fast 1px anti-aliasing
+                let outer_hi = (r_outer + 128) * (r_outer + 128)
+                let outer_lo = (r_outer - 128) * (r_outer - 128)
+                let inner_lo = (r_inner - 128) * (r_inner - 128)
+
+                if d2 <= outer_lo {
+                    if has_border && (y == y0 || y == y1 - 1 || x == x0 || x == x1 - 1 || d2 >= inner_lo) {
+                        raw[row + x.to_u64()] = border_idx
                     } else {
-                        IDX_CARD
+                        raw[row + x.to_u64()] = fill_idx
                     }
-                    raw[row + x.to_u64()] = color
+                } else if d2 < outer_hi {
+                    // Linear coverage 15..0 across the 1px outer edge
+                    let frac = outer_hi - d2
+                    let span = outer_hi - outer_lo
+                    let cov = ((frac * 15) / span).to_u32()
+                    if cov > 0u32 {
+                        let ramp = if has_border { border_aa_ramp } else { fill_aa_ramp }
+                        raw[row + x.to_u64()] = (ramp + cov).to_u8()
+                    }
                 }
             }
         }
@@ -177,11 +248,254 @@ fn draw_scene(mut raw: [u8]) {
 }
 
 // ---------------------------------------------------------------------------
-// PNG chunk framing helpers
+// Atlas accessors & UTF-8 glyph decoder
 // ---------------------------------------------------------------------------
 
-fn write_png_header(mut out: [u8], crc_table: [u32]) -> u64 {
-    // PNG signature: 89 50 4E 47 0D 0A 1A 0A
+// Atlas header: 16 bytes
+// Font entry:   16 bytes at 16 + font_slot * 16
+// Glyph entry:  12 bytes at 16 + 7 * 16 + glyph_idx * 12 = 128 + glyph_idx * 12
+fn font_off(slot: u64) -> u64 {
+    16 + slot * 16
+}
+
+fn glyph_off(atlas: [u8], slot: u64, local_idx: u64) -> u64 {
+    let first = rd_u16_le(atlas, font_off(slot) + 12).to_u64()
+    128 + (first + local_idx) * 12
+}
+
+// Decode next glyph index (0..96) from UTF-8 bytes at `pos`, returning (glyph_idx, next_pos).
+// Maps ASCII 0x20..0x7E -> 0..94, U+00B7 ('·') -> 95, U+2026 ('…') -> 96.
+@overflow(wrap)
+fn next_glyph(data: [u8], pos: u64, end: u64, upper: bool) -> (u64, u64) {
+    let b0 = data[pos]
+    if b0 < 0x80u8 {
+        let ch = if upper && b0 >= 0x61u8 && b0 <= 0x7Au8 {
+            b0 - 32u8
+        } else {
+            b0
+        }
+        let g = if ch >= 0x20u8 && ch <= 0x7Eu8 {
+            (ch - 0x20u8).to_u64()
+        } else {
+            0
+        }
+        (g, pos + 1)
+    } else if b0 == 0xC2u8 && pos + 1 < end && data[pos + 1] == 0xB7u8 {
+        (95, pos + 2) // '·'
+    } else if b0 == 0xE2u8 && pos + 2 < end && data[pos + 1] == 0x80u8 && data[pos + 2] == 0xA6u8 {
+        (96, pos + 3) // '…'
+    } else {
+        // Skip unknown UTF-8 sequence
+        let step = if (b0 & 0xE0u8) == 0xC0u8 {
+            2
+        } else if (b0 & 0xF0u8) == 0xE0u8 {
+            3
+        } else if (b0 & 0xF8u8) == 0xF0u8 {
+            4
+        } else {
+            1
+        }
+        let next = if pos + step <= end { pos + step } else { end }
+        (0, next)
+    }
+}
+
+// Measure width of `data[start..end]` in integer pixels using Q4 advances + Q8 letter-spacing.
+@overflow(wrap)
+fn measure_span_px(
+    atlas: [u8],
+    slot: u64,
+    data: [u8],
+    start: u64,
+    end: u64,
+    upper: bool,
+    extra_ls_q8: i64,
+) -> i64 {
+    let base_ls_q8 = rd_i16_le(atlas, font_off(slot) + 10)
+    let ls_q8 = if extra_ls_q8 != 0 { extra_ls_q8 } else { base_ls_q8 }
+    let pen_q8 = loop (pos: u64 = start, acc: i64 = 0) {
+        if pos >= end {
+            break acc
+        }
+        let (gi, next) = next_glyph(data, pos, end, upper)
+        let go = glyph_off(atlas, slot, gi)
+        let adv_q4 = rd_u16_le(atlas, go + 8).to_i64()
+        let step = adv_q4 * 16 + (if next < end { ls_q8 } else { 0 })
+        continue(next, acc + step)
+    }
+    (pen_q8 + 128) / 256
+}
+
+// Blit a single line `data[start..end]` at `(start_x, baseline_y)` using a 16-entry palette ramp.
+@overflow(wrap)
+fn blit_span(
+    mut raw: [u8],
+    atlas: [u8],
+    slot: u64,
+    data: [u8],
+    start: u64,
+    end: u64,
+    start_x: i64,
+    baseline_y: i64,
+    ramp_base: u32,
+    upper: bool,
+    extra_ls_q8: i64,
+) {
+    let base_ls_q8 = rd_i16_le(atlas, font_off(slot) + 10)
+    let ls_q8 = if extra_ls_q8 != 0 { extra_ls_q8 } else { base_ls_q8 }
+    let _ = loop (pos: u64 = start, pen_q8: i64 = start_x * 256) {
+        if pos >= end {
+            break pen_q8
+        }
+        let (gi, next) = next_glyph(data, pos, end, upper)
+        let go = glyph_off(atlas, slot, gi)
+        let pix_off = rd_u32_le(atlas, go).to_u64()
+        let gw = atlas[go + 4].to_i64()
+        let gh = atlas[go + 5].to_i64()
+        let bx = rd_i8(atlas, go + 6)
+        let by = rd_i8(atlas, go + 7)
+        let adv_q4 = rd_u16_le(atlas, go + 8).to_i64()
+
+        if gw > 0 && gh > 0 && pix_off > 0 {
+            let draw_x = (pen_q8 + 128) / 256 + bx
+            let draw_y = baseline_y - by
+            for py in 0..gh {
+                let ty = draw_y + py
+                if ty >= 0 && ty < HEIGHT.to_i64() {
+                    let row = ty.to_u64() * ROW_STRIDE + 1
+                    let py_base = py * gw
+                    for px_i in 0..gw {
+                        let tx = draw_x + px_i
+                        if tx >= 0 && tx < WIDTH.to_i64() {
+                            let lin = (py_base + px_i).to_u64()
+                            let byte_v = atlas[pix_off + (lin >> 1)]
+                            let a4 = if (lin & 1) == 0 {
+                                (byte_v >> 4u8) & 0x0Fu8
+                            } else {
+                                byte_v & 0x0Fu8
+                            }
+                            if a4 > 0u8 {
+                                raw[row + tx.to_u64()] = (ramp_base + a4.to_u32()).to_u8()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        continue(next, pen_q8 + adv_q4 * 16 + ls_q8)
+    }
+}
+
+// Word-wrap helper: starting at `start`, find the end byte index of the next line
+// that fits inside `max_w` px. Returns `(line_end, next_start)`.
+@overflow(wrap)
+fn next_wrapped_line(
+    atlas: [u8],
+    slot: u64,
+    data: [u8],
+    start: u64,
+    end: u64,
+    max_w: i64,
+) -> (u64, u64) {
+    let base_ls_q8 = rd_i16_le(atlas, font_off(slot) + 10)
+    let max_q8 = max_w * 256
+    loop (pos: u64 = start, pen_q8: i64 = 0, last_space: u64 = 0, last_space_next: u64 = 0) {
+        if pos >= end {
+            break (end, end)
+        }
+        let b = data[pos]
+        let (gi, next) = next_glyph(data, pos, end, false)
+        let go = glyph_off(atlas, slot, gi)
+        let adv_q4 = rd_u16_le(atlas, go + 8).to_i64()
+        let next_pen = pen_q8 + adv_q4 * 16 + base_ls_q8
+
+        if next_pen > max_q8 && pos > start {
+            if last_space > start {
+                break (last_space, last_space_next)
+            } else {
+                break (pos, pos)
+            }
+        }
+
+        if b == 0x20u8 {
+            continue(next, next_pen, pos, next)
+        } else {
+            continue(next, next_pen, last_space, last_space_next)
+        }
+    }
+}
+
+// Count how many wrapped lines `data[start..end]` takes (clamped to `max_lines`).
+fn count_wrapped_lines(
+    atlas: [u8],
+    slot: u64,
+    data: [u8],
+    start: u64,
+    end: u64,
+    max_w: i64,
+    max_lines: u64,
+) -> u64 {
+    if start >= end {
+        return 0
+    }
+    loop (pos: u64 = start, lines: u64 = 0) {
+        if pos >= end || lines >= max_lines {
+            break lines
+        }
+        let (_le, next) = next_wrapped_line(atlas, slot, data, pos, end, max_w)
+        continue(next, lines + 1)
+    }
+}
+
+// Draw up to `max_lines` wrapped lines starting at `top_y`. Returns `top_y + lines * line_h`.
+fn draw_wrapped_lines(
+    mut raw: [u8],
+    atlas: [u8],
+    slot: u64,
+    data: [u8],
+    start: u64,
+    end: u64,
+    x: i64,
+    top_y: i64,
+    max_w: i64,
+    max_lines: u64,
+    ramp_base: u32,
+) -> i64 {
+    if start >= end {
+        return top_y
+    }
+    let line_h = rd_u16_le(atlas, font_off(slot) + 2).to_i64()
+    let ascent = rd_i16_le(atlas, font_off(slot) + 4)
+    let baseline_off = (line_h + ascent) / 2 - 2
+    loop (pos: u64 = start, lines: u64 = 0, y: i64 = top_y) {
+        if pos >= end || lines >= max_lines {
+            break y
+        }
+        let (line_end, next) = next_wrapped_line(atlas, slot, data, pos, end, max_w)
+        blit_span(mut raw, atlas, slot, data, pos, line_end, x, y + baseline_off, ramp_base, false, 0)
+        continue(next, lines + 1, y + line_h)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Payload field reader (u16 LE length-prefixed UTF-8 field)
+// ---------------------------------------------------------------------------
+
+fn read_field(payload: [u8], pos: u64) -> (u64, u64, u64) {
+    if pos + 2 > payload.len() {
+        return (payload.len(), payload.len(), payload.len())
+    }
+    let flen = rd_u16_le(payload, pos).to_u64()
+    let start = pos + 2
+    let end = if start + flen <= payload.len() { start + flen } else { payload.len() }
+    (start, end, end)
+}
+
+// ---------------------------------------------------------------------------
+// PNG framing + Fixed-Huffman LZ77 deflate
+// ---------------------------------------------------------------------------
+
+fn write_png_header(mut out: [u8], palette: [u8], crc_table: [u32]) -> u64 {
     out[0] = 0x89u8
     out[1] = 0x50u8
     out[2] = 0x4Eu8
@@ -192,50 +506,37 @@ fn write_png_header(mut out: [u8], crc_table: [u32]) -> u64 {
     out[7] = 0x0Au8
     let p: u64 = 8
 
-    // IHDR chunk (13 bytes)
+    // IHDR chunk
     let p = put_u32_be(mut out, p, 13u32)
     let ihdr_type = p
-    out[p] = 0x49u8 // 'I'
-    out[p + 1] = 0x48u8 // 'H'
-    out[p + 2] = 0x44u8 // 'D'
-    out[p + 3] = 0x52u8 // 'R'
+    out[p] = 0x49u8
+    out[p + 1] = 0x48u8
+    out[p + 2] = 0x44u8
+    out[p + 3] = 0x52u8
     let p = p + 4
     let p = put_u32_be(mut out, p, WIDTH.to_u32())
     let p = put_u32_be(mut out, p, HEIGHT.to_u32())
-    out[p] = 8u8 // bit depth: 8
-    out[p + 1] = 3u8 // color type: 3 (indexed)
-    out[p + 2] = 0u8 // compression: 0 (deflate)
-    out[p + 3] = 0u8 // filter: 0 (adaptive)
-    out[p + 4] = 0u8 // interlace: 0 (none)
+    out[p] = 8u8 // 8-bit
+    out[p + 1] = 3u8 // indexed color type 3
+    out[p + 2] = 0u8
+    out[p + 3] = 0u8
+    out[p + 4] = 0u8
     let p = p + 5
     let ihdr_crc = crc32_chunk(crc_table, out, ihdr_type, p)
     let p = put_u32_be(mut out, p, ihdr_crc)
 
-    // PLTE chunk (4 RGB entries = 12 bytes)
-    let p = put_u32_be(mut out, p, 12u32)
+    // PLTE chunk (256 RGB triplets = 768 bytes)
+    let p = put_u32_be(mut out, p, PALETTE_LEN.to_u32())
     let plte_type = p
-    out[p] = 0x50u8 // 'P'
-    out[p + 1] = 0x4Cu8 // 'L'
-    out[p + 2] = 0x54u8 // 'T'
-    out[p + 3] = 0x45u8 // 'E'
+    out[p] = 0x50u8
+    out[p + 1] = 0x4Cu8
+    out[p + 2] = 0x54u8
+    out[p + 3] = 0x45u8
     let p = p + 4
-    // 0: Background #0F172A
-    out[p] = 0x0Fu8
-    out[p + 1] = 0x17u8
-    out[p + 2] = 0x2Au8
-    // 1: Card #1E293B
-    out[p + 3] = 0x1Eu8
-    out[p + 4] = 0x29u8
-    out[p + 5] = 0x3Bu8
-    // 2: Border #334155
-    out[p + 6] = 0x33u8
-    out[p + 7] = 0x41u8
-    out[p + 8] = 0x55u8
-    // 3: Accent #F97316
-    out[p + 9] = 0xF9u8
-    out[p + 10] = 0x73u8
-    out[p + 11] = 0x16u8
-    let p = p + 12
+    for i in 0u64..PALETTE_LEN {
+        out[p + i] = palette[i]
+    }
+    let p = p + PALETTE_LEN
     let plte_crc = crc32_chunk(crc_table, out, plte_type, p)
     put_u32_be(mut out, p, plte_crc)
 }
@@ -243,87 +544,15 @@ fn write_png_header(mut out: [u8], crc_table: [u32]) -> u64 {
 fn write_iend(mut out: [u8], pos: u64, crc_table: [u32]) -> u64 {
     let p = put_u32_be(mut out, pos, 0u32)
     let iend_type = p
-    out[p] = 0x49u8 // 'I'
-    out[p + 1] = 0x45u8 // 'E'
-    out[p + 2] = 0x4Eu8 // 'N'
-    out[p + 3] = 0x44u8 // 'D'
+    out[p] = 0x49u8
+    out[p + 1] = 0x45u8
+    out[p + 2] = 0x4Eu8
+    out[p + 3] = 0x44u8
     let p = p + 4
     let iend_crc = crc32_chunk(crc_table, out, iend_type, p)
     put_u32_be(mut out, p, iend_crc)
 }
 
-// ---------------------------------------------------------------------------
-// Mode 0: Stored (uncompressed) zlib blocks
-// ---------------------------------------------------------------------------
-
-@export("og_render_stored")
-@overflow(wrap)
-pub fn og_render_stored(
-    mut raw: [u8],
-    mut out: [u8],
-    crc_table: [u32],
-) -> u32 {
-    if raw.len() < RAW_LEN || crc_table.len() < 256 || out.len() < 760000 {
-        return 0u32
-    }
-
-    draw_scene(mut raw)
-
-    let p = write_png_header(mut out, crc_table)
-
-    // Reserve IDAT length + type
-    let idat_len_pos = p
-    let p = p + 4
-    let idat_type = p
-    out[p] = 0x49u8 // 'I'
-    out[p + 1] = 0x44u8 // 'D'
-    out[p + 2] = 0x41u8 // 'A'
-    out[p + 3] = 0x54u8 // 'T'
-    let p = p + 4
-    let z_start = p
-
-    // zlib header: CMF=0x78, FLG=0x01
-    out[p] = 0x78u8
-    out[p + 1] = 0x01u8
-    let p = p + 2
-
-    // Stored deflate blocks of up to 65535 bytes each.
-    let p = loop (pos: u64 = 0, wp: u64 = p) {
-        if pos >= RAW_LEN {
-            break wp
-        }
-        let rem = RAW_LEN - pos
-        let blk: u64 = if rem > 65535 { 65535 } else { rem }
-        let bfinal: u8 = if rem <= 65535 { 1u8 } else { 0u8 }
-        out[wp] = bfinal
-        let wp = wp + 1
-        let wp = put_u16_le(mut out, wp, blk.to_u32())
-        let wp = put_u16_le(mut out, wp, (blk.to_u32() ^ 0xFFFFu32) & 0xFFFFu32)
-        for j in 0u64..blk {
-            out[wp + j] = raw[pos + j]
-        }
-        continue(pos + blk, wp + blk)
-    }
-
-    // Adler-32 trailer
-    let adler = adler32_bytes(raw, RAW_LEN)
-    let p = put_u32_be(mut out, p, adler)
-
-    // Backfill IDAT length & CRC
-    let idat_data_len = (p - z_start).to_u32()
-    let _ = put_u32_be(mut out, idat_len_pos, idat_data_len)
-    let idat_crc = crc32_chunk(crc_table, out, idat_type, p)
-    let p = put_u32_be(mut out, p, idat_crc)
-
-    let p = write_iend(mut out, p, crc_table)
-    p.to_u32()
-}
-
-// ---------------------------------------------------------------------------
-// Fixed-Huffman Deflate (RFC 1951 §3.2.6) with fast LZ77
-// ---------------------------------------------------------------------------
-
-// Reverse the low `nbits` bits of `code` (for MSB-first Huffman codes in LSB-first stream).
 @overflow(wrap)
 fn bit_rev(code: u32, nbits: u32) -> u32 {
     loop (i: u32 = 0u32, c: u32 = code, r: u32 = 0u32) {
@@ -334,7 +563,6 @@ fn bit_rev(code: u32, nbits: u32) -> u32 {
     }
 }
 
-// Push `nbits` LSB-first bits onto `(buf, cnt)` and flush full bytes to `out`.
 @overflow(wrap)
 fn put_bits(mut out: [u8], wp: u64, buf: u64, cnt: u32, val: u32, nbits: u32) -> (u64, u64, u32) {
     let b = buf | (val.to_u64() << cnt.to_u64())
@@ -351,17 +579,13 @@ fn put_bits(mut out: [u8], wp: u64, buf: u64, cnt: u32, val: u32, nbits: u32) ->
 @overflow(wrap)
 fn emit_fixed_lit(mut out: [u8], wp: u64, buf: u64, cnt: u32, sym: u32) -> (u64, u64, u32) {
     if sym <= 143u32 {
-        let rev = bit_rev(0x30u32 + sym, 8u32)
-        put_bits(mut out, wp, buf, cnt, rev, 8u32)
+        put_bits(mut out, wp, buf, cnt, bit_rev(0x30u32 + sym, 8u32), 8u32)
     } else if sym <= 255u32 {
-        let rev = bit_rev(0x190u32 + (sym - 144u32), 9u32)
-        put_bits(mut out, wp, buf, cnt, rev, 9u32)
+        put_bits(mut out, wp, buf, cnt, bit_rev(0x190u32 + (sym - 144u32), 9u32), 9u32)
     } else if sym <= 279u32 {
-        let rev = bit_rev(sym - 256u32, 7u32)
-        put_bits(mut out, wp, buf, cnt, rev, 7u32)
+        put_bits(mut out, wp, buf, cnt, bit_rev(sym - 256u32, 7u32), 7u32)
     } else {
-        let rev = bit_rev(0xC0u32 + (sym - 280u32), 8u32)
-        put_bits(mut out, wp, buf, cnt, rev, 8u32)
+        put_bits(mut out, wp, buf, cnt, bit_rev(0xC0u32 + (sym - 280u32), 8u32), 8u32)
     }
 }
 
@@ -427,8 +651,7 @@ fn emit_fixed_dist(mut out: [u8], wp: u64, buf: u64, cnt: u32, dist: u32) -> (u6
     } else {
         (28u32 + ((d - 16384u32) >> 13u32), 16384u32 + ((d - 16384u32) & 0xE000u32), 13u32)
     }
-    let rev = bit_rev(code, 5u32)
-    let (wp1, buf1, cnt1) = put_bits(mut out, wp, buf, cnt, rev, 5u32)
+    let (wp1, buf1, cnt1) = put_bits(mut out, wp, buf, cnt, bit_rev(code, 5u32), 5u32)
     if extra == 0u32 {
         (wp1, buf1, cnt1)
     } else {
@@ -455,30 +678,19 @@ fn match_len(data: [u8], a: u64, b: u64, max_len: u64) -> u64 {
     }
 }
 
-// Mode 1: Fast LZ77 + fixed-Huffman deflate (BTYPE=01, BFINAL=1).
-// Requires `hash` of at least 8192 `u32` entries (32 KB), reusable across requests.
-@export("og_render_deflate")
-@overflow(wrap)
-pub fn og_render_deflate(
-    mut raw: [u8],
+fn encode_png_deflate(
+    raw: [u8],
+    palette: [u8],
     mut out: [u8],
     crc_table: [u32],
     mut hash: [u32],
 ) -> u32 {
-    if raw.len() < RAW_LEN || crc_table.len() < 256 || hash.len() < HASH_SIZE || out.len() < 760000 {
-        return 0u32
-    }
-
-    draw_scene(mut raw)
-
-    // Clear hash table (0xFFFFFFFF = empty slot).
     for i in 0u64..HASH_SIZE {
         hash[i] = 0xFFFFFFFFu32
     }
 
-    let p = write_png_header(mut out, crc_table)
+    let p = write_png_header(mut out, palette, crc_table)
 
-    // Reserve IDAT length + type
     let idat_len_pos = p
     let p = p + 4
     let idat_type = p
@@ -489,12 +701,12 @@ pub fn og_render_deflate(
     let p = p + 4
     let z_start = p
 
-    // zlib header: CMF=0x78 (deflate, 32K window), FLG=0x01 (fastest, no dict)
+    // zlib header: CMF=0x78, FLG=0x01
     out[p] = 0x78u8
     out[p + 1] = 0x01u8
     let p = p + 2
 
-    // Deflate block header: BFINAL=1, BTYPE=01 (fixed Huffman) -> 3 bits: 0b011 = 3
+    // Deflate block header: BFINAL=1, BTYPE=01 (fixed Huffman)
     let (wp0, buf0, cnt0) = put_bits(mut out, p, 0u64, 0u32, 3u32, 3u32)
 
     let (wp_end, buf_end, cnt_end) = loop (pos: u64 = 0, wp: u64 = wp0, buf: u64 = buf0, cnt: u32 = cnt0) {
@@ -504,10 +716,6 @@ pub fn og_render_deflate(
         let rem = RAW_LEN - pos
         let max_l = if rem < MAX_MATCH { rem } else { MAX_MATCH }
 
-        // Fast-path match checks for OG images:
-        //   1. Distance ROW_STRIDE (1201): identical pixel on the row above (captures flat bands & card body)
-        //   2. Distance 1: horizontal RLE run of the same pixel
-        //   3. 4-byte hash table fallback (handles arbitrary glyphs/edges)
         let (best_len, best_dist): (u64, u64) = if max_l >= 3 {
             let v_len = if pos >= ROW_STRIDE {
                 match_len(raw, pos - ROW_STRIDE, pos, max_l)
@@ -561,10 +769,7 @@ pub fn og_render_deflate(
         }
     }
 
-    // End-of-block symbol (256)
     let (wp_eob, buf_eob, cnt_eob) = emit_fixed_lit(mut out, wp_end, buf_end, cnt_end, 256u32)
-
-    // Flush remaining bits (zero-padded to byte boundary)
     let p = if cnt_eob > 0u32 {
         out[wp_eob] = (buf_eob & 0xffu64).to_u8()
         wp_eob + 1
@@ -572,11 +777,9 @@ pub fn og_render_deflate(
         wp_eob
     }
 
-    // Adler-32 trailer
     let adler = adler32_bytes(raw, RAW_LEN)
     let p = put_u32_be(mut out, p, adler)
 
-    // Backfill IDAT length & CRC
     let idat_data_len = (p - z_start).to_u32()
     let _ = put_u32_be(mut out, idat_len_pos, idat_data_len)
     let idat_crc = crc32_chunk(crc_table, out, idat_type, p)
@@ -584,4 +787,196 @@ pub fn og_render_deflate(
 
     let p = write_iend(mut out, p, crc_table)
     p.to_u32()
+}
+
+// ---------------------------------------------------------------------------
+// Exported Step 2 Card Renderer
+// ---------------------------------------------------------------------------
+
+@export("og_render_card")
+@overflow(wrap)
+pub fn og_render_card(
+    mut raw: [u8],
+    template: [u8],
+    palette: [u8],
+    atlas: [u8],
+    payload: [u8],
+    mut out: [u8],
+    crc_table: [u32],
+    mut hash: [u32],
+) -> u32 {
+    if raw.len() < RAW_LEN || template.len() < RAW_LEN || palette.len() < PALETTE_LEN
+        || atlas.len() < 128 || out.len() < 760000 || crc_table.len() < 256 || hash.len() < HASH_SIZE {
+        return 0u32
+    }
+
+    // 1. Copy pre-baked static card chrome into reusable canvas buffer.
+    for i in 0u64..RAW_LEN {
+        raw[i] = template[i]
+    }
+
+    // 2. Parse the 9 length-prefixed dynamic slots.
+    let (eyebrow_s, eyebrow_e, p1) = read_field(payload, 0)
+    let (sub_s, sub_e, p2) = read_field(payload, p1)
+    let (title_s, title_e, p3) = read_field(payload, p2)
+    let (desc_s, desc_e, p4) = read_field(payload, p3)
+    let (pill0_s, pill0_e, p5) = read_field(payload, p4)
+    let (pill1_s, pill1_e, p6) = read_field(payload, p5)
+    let (pill2_s, pill2_e, p7) = read_field(payload, p6)
+    let (stat_s, stat_e, p8) = read_field(payload, p7)
+    let (host_s, host_e, _p9) = read_field(payload, p8)
+
+    // 3. Header eyebrow pill (top-right, uppercase IBM Plex Mono 15px, +0.08em tracking = 307 Q8).
+    if eyebrow_e > eyebrow_s {
+        let ey_ls_q8: i64 = 307
+        let tw = measure_span_px(atlas, FONT_MONO_15, payload, eyebrow_s, eyebrow_e, true, ey_ls_q8)
+        let pad_x: i64 = 14
+        let pill_h: i64 = 32
+        let pill_w = tw + pad_x * 2
+        let pill_x = CONTENT_RIGHT - pill_w
+        let pill_y = HEADER_CY - pill_h / 2
+        draw_rounded_rect(
+            mut raw,
+            pill_x,
+            pill_y,
+            pill_w,
+            pill_h,
+            6,
+            IDX_ACCENT_SOFT,
+            RAMP_SOFT_ON_SURFACE,
+            IDX_ACCENT_SOFT,
+            RAMP_SOFT_ON_SURFACE,
+            false,
+        )
+        blit_span(
+            mut raw,
+            atlas,
+            FONT_MONO_15,
+            payload,
+            eyebrow_s,
+            eyebrow_e,
+            pill_x + pad_x,
+            pill_y + 21,
+            RAMP_ACCENT_ON_SOFT,
+            true,
+            ey_ls_q8,
+        )
+    }
+
+    // 4. Middle block: subtitle (optional) + title (60/52/44px) + description (25px).
+    let title_len = title_e - title_s
+    let title_slot = if title_len > 30 {
+        FONT_TITLE_44
+    } else if title_len > 20 {
+        FONT_TITLE_52
+    } else {
+        FONT_TITLE_60
+    }
+    let has_sub = sub_e > sub_s
+    let sub_h: i64 = if has_sub { 22 + 14 } else { 0 }
+    let title_lines = count_wrapped_lines(atlas, title_slot, payload, title_s, title_e, CONTENT_W, 2)
+    let title_lh = rd_u16_le(atlas, font_off(title_slot) + 2).to_i64()
+    let title_h = title_lines.to_i64() * title_lh
+    let desc_lines = count_wrapped_lines(atlas, FONT_DESC_25, payload, desc_s, desc_e, CONTENT_W, 3)
+    let desc_lh = rd_u16_le(atlas, font_off(FONT_DESC_25) + 2).to_i64()
+    let desc_h = desc_lines.to_i64() * desc_lh
+    let gap_after_title: i64 = if desc_lines > 0 && title_lines > 0 { 14 } else { 0 }
+    let total_mid_h = sub_h + title_h + gap_after_title + desc_h
+    let cur_y = (MID_TOP + MID_BOTTOM) / 2 - total_mid_h / 2
+
+    let cur_y = if has_sub {
+        blit_span(
+            mut raw,
+            atlas,
+            FONT_MONO_17,
+            payload,
+            sub_s,
+            sub_e,
+            CONTENT_X,
+            cur_y + 17,
+            RAMP_ACCENT_ON_SURFACE,
+            false,
+            0,
+        )
+        cur_y + sub_h
+    } else {
+        cur_y
+    }
+
+    let cur_y = draw_wrapped_lines(
+        mut raw,
+        atlas,
+        title_slot,
+        payload,
+        title_s,
+        title_e,
+        CONTENT_X,
+        cur_y,
+        CONTENT_W,
+        2,
+        RAMP_INK_ON_SURFACE,
+    )
+    let _ = draw_wrapped_lines(
+        mut raw,
+        atlas,
+        FONT_DESC_25,
+        payload,
+        desc_s,
+        desc_e,
+        CONTENT_X,
+        cur_y + gap_after_title,
+        CONTENT_W,
+        3,
+        RAMP_MUTED_ON_SURFACE,
+    )
+
+    // 5. Footer pills (left side, up to 3 pills).
+    let pill_h: i64 = 30
+    let pill_y = FOOTER_CY - pill_h / 2
+    let pill_pad_x: i64 = 12
+    let pill_gap: i64 = 10
+
+    let px0 = if pill0_e > pill0_s {
+        let tw = measure_span_px(atlas, FONT_MONO_15, payload, pill0_s, pill0_e, false, 0)
+        let pw = tw + pill_pad_x * 2
+        draw_rounded_rect(mut raw, CONTENT_X, pill_y, pw, pill_h, 6, IDX_PAGE, RAMP_PAGE_ON_SURFACE, IDX_LINE, RAMP_LINE_ON_SURFACE, true)
+        blit_span(mut raw, atlas, FONT_MONO_15, payload, pill0_s, pill0_e, CONTENT_X + pill_pad_x, pill_y + 20, RAMP_INK_ON_PAGE, false, 0)
+        CONTENT_X + pw + pill_gap
+    } else {
+        CONTENT_X
+    }
+    let px1 = if pill1_e > pill1_s {
+        let tw = measure_span_px(atlas, FONT_MONO_15, payload, pill1_s, pill1_e, false, 0)
+        let pw = tw + pill_pad_x * 2
+        draw_rounded_rect(mut raw, px0, pill_y, pw, pill_h, 6, IDX_PAGE, RAMP_PAGE_ON_SURFACE, IDX_LINE, RAMP_LINE_ON_SURFACE, true)
+        blit_span(mut raw, atlas, FONT_MONO_15, payload, pill1_s, pill1_e, px0 + pill_pad_x, pill_y + 20, RAMP_INK_ON_PAGE, false, 0)
+        px0 + pw + pill_gap
+    } else {
+        px0
+    }
+    if pill2_e > pill2_s {
+        let tw = measure_span_px(atlas, FONT_MONO_15, payload, pill2_s, pill2_e, false, 0)
+        let pw = tw + pill_pad_x * 2
+        draw_rounded_rect(mut raw, px1, pill_y, pw, pill_h, 6, IDX_PAGE, RAMP_PAGE_ON_SURFACE, IDX_LINE, RAMP_LINE_ON_SURFACE, true)
+        blit_span(mut raw, atlas, FONT_MONO_15, payload, pill2_s, pill2_e, px1 + pill_pad_x, pill_y + 20, RAMP_INK_ON_PAGE, false, 0)
+    }
+
+    // 6. Footer right: statLabel (16px ink) + 14px gap + host (15px muted).
+    let host_w = if host_e > host_s {
+        measure_span_px(atlas, FONT_MONO_15, payload, host_s, host_e, false, 0)
+    } else {
+        0
+    }
+    let host_x = CONTENT_RIGHT - host_w
+    if host_e > host_s {
+        blit_span(mut raw, atlas, FONT_MONO_15, payload, host_s, host_e, host_x, FOOTER_CY + 5, RAMP_MUTED_ON_SURFACE, false, 0)
+    }
+    if stat_e > stat_s {
+        let stat_w = measure_span_px(atlas, FONT_MONO_16, payload, stat_s, stat_e, false, 0)
+        let stat_x = if host_e > host_s { host_x - 14 - stat_w } else { CONTENT_RIGHT - stat_w }
+        blit_span(mut raw, atlas, FONT_MONO_16, payload, stat_s, stat_e, stat_x, FOOTER_CY + 5, RAMP_INK_ON_SURFACE, false, 0)
+    }
+
+    // 7. Encode 8-bit indexed PNG with fast LZ77 fixed-Huffman deflate.
+    encode_png_deflate(raw, palette, mut out, crc_table, mut hash)
 }

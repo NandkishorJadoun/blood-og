@@ -1,5 +1,6 @@
 Package {
     name: "blood_og"
+    src: "src"
     caps: []
     ffi: Ffi {
         symbols: ["*"]
