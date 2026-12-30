@@ -1,0 +1,587 @@
+namespace blood_og
+
+// Step 1 PNG encoder for 1200x630 8-bit indexed PNG (color type 3, filter 0 None).
+// Uses caller-owned reusable buffers (allocated once in Wasm linear memory at isolate init)
+// so per-request rendering performs zero heap allocations.
+//
+// Scanline buffer layout (`raw`):
+//   HEIGHT rows * (1 filter byte + WIDTH pixel bytes) = 630 * 1201 = 756,630 bytes.
+//   Byte 0 of every row is PNG filter type 0 (None). This eliminates row/col division
+//   in Adler-32, stored IDAT, and LZ77 deflate.
+
+pub const WIDTH: u64 = 1200
+pub const HEIGHT: u64 = 630
+pub const ROW_STRIDE: u64 = 1201 // 1 + WIDTH
+pub const RAW_LEN: u64 = 756630 // HEIGHT * ROW_STRIDE
+
+const HASH_BITS: u32 = 13u32 // 8192-entry hash table (32 KB)
+const HASH_SIZE: u64 = 8192
+const HASH_MASK: u32 = 8191u32
+const WINDOW_SIZE: u64 = 32768
+const MAX_MATCH: u64 = 258
+
+// Color indices into PLTE (4 entries: background, card fill, card border, accent bar)
+const IDX_BG: u8 = 0
+const IDX_CARD: u8 = 1
+const IDX_BORDER: u8 = 2
+const IDX_ACCENT: u8 = 3
+
+// ---------------------------------------------------------------------------
+// Low-level integer writers
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn put_u32_be(mut dst: [u8], pos: u64, val: u32) -> u64 {
+    dst[pos] = ((val >> 24u32) & 0xffu32).to_u8()
+    dst[pos + 1] = ((val >> 16u32) & 0xffu32).to_u8()
+    dst[pos + 2] = ((val >> 8u32) & 0xffu32).to_u8()
+    dst[pos + 3] = (val & 0xffu32).to_u8()
+    pos + 4
+}
+
+@overflow(wrap)
+fn put_u16_le(mut dst: [u8], pos: u64, val: u32) -> u64 {
+    dst[pos] = (val & 0xffu32).to_u8()
+    dst[pos + 1] = ((val >> 8u32) & 0xffu32).to_u8()
+    pos + 2
+}
+
+// ---------------------------------------------------------------------------
+// CRC-32 (IEEE 802.3 lookup table)
+// ---------------------------------------------------------------------------
+
+@export("og_init_crc_table")
+@overflow(wrap)
+pub fn og_init_crc_table(mut table: [u32]) {
+    if table.len() < 256 {
+        return
+    }
+    for i in 0u64..256 {
+        let c = loop (k: u64 = 0, v: u32 = i.to_u32()) {
+            if k == 8 {
+                break v
+            }
+            let next = if (v & 1u32) != 0u32 {
+                0xEDB88320u32 ^ (v >> 1u32)
+            } else {
+                v >> 1u32
+            }
+            continue(k + 1, next)
+        }
+        table[i] = c
+    }
+}
+
+@overflow(wrap)
+fn crc32_chunk(table: [u32], data: [u8], type_start: u64, end: u64) -> u32 {
+    let c = loop (i: u64 = type_start, acc: u32 = 0xFFFFFFFFu32) {
+        if i >= end {
+            break acc
+        }
+        let idx = ((acc ^ data[i].to_u32()) & 0xffu32).to_u64()
+        continue(i + 1, table[idx] ^ (acc >> 8u32))
+    }
+    c ^ 0xFFFFFFFFu32
+}
+
+// ---------------------------------------------------------------------------
+// Adler-32 (contiguous scanline stream, mod every 5552 bytes)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn adler32_bytes(data: [u8], len: u64) -> u32 {
+    let base: u32 = 65521u32
+    loop (pos: u64 = 0, s1: u32 = 1u32, s2: u32 = 0u32) {
+        if pos >= len {
+            break (s2 << 16u32) | s1
+        }
+        let rem = len - pos
+        let chunk = if rem > 5552 { 5552 } else { rem }
+        let end = pos + chunk
+        let (ns1, ns2) = loop (i: u64 = pos, a: u32 = s1, b: u32 = s2) {
+            if i >= end {
+                break (a % base, b % base)
+            }
+            let na = a + data[i].to_u32()
+            let nb = b + na
+            continue(i + 1, na, nb)
+        }
+        continue(end, ns1, ns2)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scene drawing into contiguous scanline buffer (filter 0 + 1200 pixels/row)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn draw_scene(mut raw: [u8]) {
+    // 1. Flat background + filter byte 0 at start of each row.
+    for i in 0u64..RAW_LEN {
+        raw[i] = IDX_BG
+    }
+    for y in 0u64..HEIGHT {
+        raw[y * ROW_STRIDE] = 0u8
+    }
+
+    // 2. Centered rounded rectangle card with 4px border and top accent bar.
+    let x0: i64 = 80
+    let y0: i64 = 60
+    let x1: i64 = 1120
+    let y1: i64 = 570
+    let radius: i64 = 24
+    let border: i64 = 4
+    let r2: i64 = radius * radius
+    let ir: i64 = radius - border
+    let ir2: i64 = ir * ir
+
+    for y in y0..y1 {
+        let row = y.to_u64() * ROW_STRIDE + 1 // +1 skips filter byte
+        let dy_top = y0 + radius - y
+        let dy_bot = y - (y1 - radius - 1)
+        let dy = if dy_top > 0 { dy_top } else if dy_bot > 0 { dy_bot } else { 0 }
+        let dy2 = dy * dy
+
+        if dy == 0 {
+            // Fast path: straight middle rows (no corner rounding math per pixel)
+            let fill = if y < y0 + 18 { IDX_ACCENT } else { IDX_CARD }
+            for x in x0..(x0 + border) {
+                raw[row + x.to_u64()] = IDX_BORDER
+            }
+            for x in (x0 + border)..(x1 - border) {
+                raw[row + x.to_u64()] = fill
+            }
+            for x in (x1 - border)..x1 {
+                raw[row + x.to_u64()] = IDX_BORDER
+            }
+        } else {
+            for x in x0..x1 {
+                let dx_left = x0 + radius - x
+                let dx_right = x - (x1 - radius - 1)
+                let dx = if dx_left > 0 { dx_left } else if dx_right > 0 { dx_right } else { 0 }
+                let d2 = dx * dx + dy2
+                if d2 <= r2 {
+                    let in_border = x < x0 + border || x >= x1 - border || y < y0 + border || y >= y1 - border || (dx > 0 && dy > 0 && d2 > ir2)
+                    let color = if in_border {
+                        IDX_BORDER
+                    } else if y < y0 + 18 {
+                        IDX_ACCENT
+                    } else {
+                        IDX_CARD
+                    }
+                    raw[row + x.to_u64()] = color
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PNG chunk framing helpers
+// ---------------------------------------------------------------------------
+
+fn write_png_header(mut out: [u8], crc_table: [u32]) -> u64 {
+    // PNG signature: 89 50 4E 47 0D 0A 1A 0A
+    out[0] = 0x89u8
+    out[1] = 0x50u8
+    out[2] = 0x4Eu8
+    out[3] = 0x47u8
+    out[4] = 0x0Du8
+    out[5] = 0x0Au8
+    out[6] = 0x1Au8
+    out[7] = 0x0Au8
+    let p: u64 = 8
+
+    // IHDR chunk (13 bytes)
+    let p = put_u32_be(mut out, p, 13u32)
+    let ihdr_type = p
+    out[p] = 0x49u8 // 'I'
+    out[p + 1] = 0x48u8 // 'H'
+    out[p + 2] = 0x44u8 // 'D'
+    out[p + 3] = 0x52u8 // 'R'
+    let p = p + 4
+    let p = put_u32_be(mut out, p, WIDTH.to_u32())
+    let p = put_u32_be(mut out, p, HEIGHT.to_u32())
+    out[p] = 8u8 // bit depth: 8
+    out[p + 1] = 3u8 // color type: 3 (indexed)
+    out[p + 2] = 0u8 // compression: 0 (deflate)
+    out[p + 3] = 0u8 // filter: 0 (adaptive)
+    out[p + 4] = 0u8 // interlace: 0 (none)
+    let p = p + 5
+    let ihdr_crc = crc32_chunk(crc_table, out, ihdr_type, p)
+    let p = put_u32_be(mut out, p, ihdr_crc)
+
+    // PLTE chunk (4 RGB entries = 12 bytes)
+    let p = put_u32_be(mut out, p, 12u32)
+    let plte_type = p
+    out[p] = 0x50u8 // 'P'
+    out[p + 1] = 0x4Cu8 // 'L'
+    out[p + 2] = 0x54u8 // 'T'
+    out[p + 3] = 0x45u8 // 'E'
+    let p = p + 4
+    // 0: Background #0F172A
+    out[p] = 0x0Fu8
+    out[p + 1] = 0x17u8
+    out[p + 2] = 0x2Au8
+    // 1: Card #1E293B
+    out[p + 3] = 0x1Eu8
+    out[p + 4] = 0x29u8
+    out[p + 5] = 0x3Bu8
+    // 2: Border #334155
+    out[p + 6] = 0x33u8
+    out[p + 7] = 0x41u8
+    out[p + 8] = 0x55u8
+    // 3: Accent #F97316
+    out[p + 9] = 0xF9u8
+    out[p + 10] = 0x73u8
+    out[p + 11] = 0x16u8
+    let p = p + 12
+    let plte_crc = crc32_chunk(crc_table, out, plte_type, p)
+    put_u32_be(mut out, p, plte_crc)
+}
+
+fn write_iend(mut out: [u8], pos: u64, crc_table: [u32]) -> u64 {
+    let p = put_u32_be(mut out, pos, 0u32)
+    let iend_type = p
+    out[p] = 0x49u8 // 'I'
+    out[p + 1] = 0x45u8 // 'E'
+    out[p + 2] = 0x4Eu8 // 'N'
+    out[p + 3] = 0x44u8 // 'D'
+    let p = p + 4
+    let iend_crc = crc32_chunk(crc_table, out, iend_type, p)
+    put_u32_be(mut out, p, iend_crc)
+}
+
+// ---------------------------------------------------------------------------
+// Mode 0: Stored (uncompressed) zlib blocks
+// ---------------------------------------------------------------------------
+
+@export("og_render_stored")
+@overflow(wrap)
+pub fn og_render_stored(
+    mut raw: [u8],
+    mut out: [u8],
+    crc_table: [u32],
+) -> u32 {
+    if raw.len() < RAW_LEN || crc_table.len() < 256 || out.len() < 760000 {
+        return 0u32
+    }
+
+    draw_scene(mut raw)
+
+    let p = write_png_header(mut out, crc_table)
+
+    // Reserve IDAT length + type
+    let idat_len_pos = p
+    let p = p + 4
+    let idat_type = p
+    out[p] = 0x49u8 // 'I'
+    out[p + 1] = 0x44u8 // 'D'
+    out[p + 2] = 0x41u8 // 'A'
+    out[p + 3] = 0x54u8 // 'T'
+    let p = p + 4
+    let z_start = p
+
+    // zlib header: CMF=0x78, FLG=0x01
+    out[p] = 0x78u8
+    out[p + 1] = 0x01u8
+    let p = p + 2
+
+    // Stored deflate blocks of up to 65535 bytes each.
+    let p = loop (pos: u64 = 0, wp: u64 = p) {
+        if pos >= RAW_LEN {
+            break wp
+        }
+        let rem = RAW_LEN - pos
+        let blk: u64 = if rem > 65535 { 65535 } else { rem }
+        let bfinal: u8 = if rem <= 65535 { 1u8 } else { 0u8 }
+        out[wp] = bfinal
+        let wp = wp + 1
+        let wp = put_u16_le(mut out, wp, blk.to_u32())
+        let wp = put_u16_le(mut out, wp, (blk.to_u32() ^ 0xFFFFu32) & 0xFFFFu32)
+        for j in 0u64..blk {
+            out[wp + j] = raw[pos + j]
+        }
+        continue(pos + blk, wp + blk)
+    }
+
+    // Adler-32 trailer
+    let adler = adler32_bytes(raw, RAW_LEN)
+    let p = put_u32_be(mut out, p, adler)
+
+    // Backfill IDAT length & CRC
+    let idat_data_len = (p - z_start).to_u32()
+    let _ = put_u32_be(mut out, idat_len_pos, idat_data_len)
+    let idat_crc = crc32_chunk(crc_table, out, idat_type, p)
+    let p = put_u32_be(mut out, p, idat_crc)
+
+    let p = write_iend(mut out, p, crc_table)
+    p.to_u32()
+}
+
+// ---------------------------------------------------------------------------
+// Fixed-Huffman Deflate (RFC 1951 §3.2.6) with fast LZ77
+// ---------------------------------------------------------------------------
+
+// Reverse the low `nbits` bits of `code` (for MSB-first Huffman codes in LSB-first stream).
+@overflow(wrap)
+fn bit_rev(code: u32, nbits: u32) -> u32 {
+    loop (i: u32 = 0u32, c: u32 = code, r: u32 = 0u32) {
+        if i >= nbits {
+            break r
+        }
+        continue(i + 1u32, c >> 1u32, (r << 1u32) | (c & 1u32))
+    }
+}
+
+// Push `nbits` LSB-first bits onto `(buf, cnt)` and flush full bytes to `out`.
+@overflow(wrap)
+fn put_bits(mut out: [u8], wp: u64, buf: u64, cnt: u32, val: u32, nbits: u32) -> (u64, u64, u32) {
+    let b = buf | (val.to_u64() << cnt.to_u64())
+    let c = cnt + nbits
+    loop (p: u64 = wp, bb: u64 = b, cc: u32 = c) {
+        if cc < 8u32 {
+            break (p, bb, cc)
+        }
+        out[p] = (bb & 0xffu64).to_u8()
+        continue(p + 1, bb >> 8u64, cc - 8u32)
+    }
+}
+
+@overflow(wrap)
+fn emit_fixed_lit(mut out: [u8], wp: u64, buf: u64, cnt: u32, sym: u32) -> (u64, u64, u32) {
+    if sym <= 143u32 {
+        let rev = bit_rev(0x30u32 + sym, 8u32)
+        put_bits(mut out, wp, buf, cnt, rev, 8u32)
+    } else if sym <= 255u32 {
+        let rev = bit_rev(0x190u32 + (sym - 144u32), 9u32)
+        put_bits(mut out, wp, buf, cnt, rev, 9u32)
+    } else if sym <= 279u32 {
+        let rev = bit_rev(sym - 256u32, 7u32)
+        put_bits(mut out, wp, buf, cnt, rev, 7u32)
+    } else {
+        let rev = bit_rev(0xC0u32 + (sym - 280u32), 8u32)
+        put_bits(mut out, wp, buf, cnt, rev, 8u32)
+    }
+}
+
+@overflow(wrap)
+fn emit_fixed_len(mut out: [u8], wp: u64, buf: u64, cnt: u32, length: u32) -> (u64, u64, u32) {
+    let (sym, base, extra): (u32, u32, u32) = if length <= 10u32 {
+        (257u32 + (length - 3u32), length, 0u32)
+    } else if length <= 18u32 {
+        let off = length - 11u32
+        (265u32 + (off >> 1u32), 11u32 + (off & 0xFEu32), 1u32)
+    } else if length <= 34u32 {
+        let off = length - 19u32
+        (269u32 + (off >> 2u32), 19u32 + (off & 0xFCu32), 2u32)
+    } else if length <= 66u32 {
+        let off = length - 35u32
+        (273u32 + (off >> 3u32), 35u32 + (off & 0xF8u32), 3u32)
+    } else if length <= 130u32 {
+        let off = length - 67u32
+        (277u32 + (off >> 4u32), 67u32 + (off & 0xF0u32), 4u32)
+    } else if length <= 257u32 {
+        let off = length - 131u32
+        (281u32 + (off >> 5u32), 131u32 + (off & 0xE0u32), 5u32)
+    } else {
+        (285u32, 258u32, 0u32)
+    }
+    let (wp1, buf1, cnt1) = emit_fixed_lit(mut out, wp, buf, cnt, sym)
+    if extra == 0u32 {
+        (wp1, buf1, cnt1)
+    } else {
+        put_bits(mut out, wp1, buf1, cnt1, length - base, extra)
+    }
+}
+
+@overflow(wrap)
+fn emit_fixed_dist(mut out: [u8], wp: u64, buf: u64, cnt: u32, dist: u32) -> (u64, u64, u32) {
+    let d = dist - 1u32
+    let (code, base, extra): (u32, u32, u32) = if d < 4u32 {
+        (d, d, 0u32)
+    } else if d < 8u32 {
+        (4u32 + ((d - 4u32) >> 1u32), 4u32 + ((d - 4u32) & 0xFEu32), 1u32)
+    } else if d < 16u32 {
+        (6u32 + ((d - 8u32) >> 2u32), 8u32 + ((d - 8u32) & 0xFCu32), 2u32)
+    } else if d < 32u32 {
+        (8u32 + ((d - 16u32) >> 3u32), 16u32 + ((d - 16u32) & 0xF8u32), 3u32)
+    } else if d < 64u32 {
+        (10u32 + ((d - 32u32) >> 4u32), 32u32 + ((d - 32u32) & 0xF0u32), 4u32)
+    } else if d < 128u32 {
+        (12u32 + ((d - 64u32) >> 5u32), 64u32 + ((d - 64u32) & 0xE0u32), 5u32)
+    } else if d < 256u32 {
+        (14u32 + ((d - 128u32) >> 6u32), 128u32 + ((d - 128u32) & 0xC0u32), 6u32)
+    } else if d < 512u32 {
+        (16u32 + ((d - 256u32) >> 7u32), 256u32 + ((d - 256u32) & 0x80u32), 7u32)
+    } else if d < 1024u32 {
+        (18u32 + ((d - 512u32) >> 8u32), 512u32 + ((d - 512u32) & 0xFF00u32), 8u32)
+    } else if d < 2048u32 {
+        (20u32 + ((d - 1024u32) >> 9u32), 1024u32 + ((d - 1024u32) & 0xFE00u32), 9u32)
+    } else if d < 4096u32 {
+        (22u32 + ((d - 2048u32) >> 10u32), 2048u32 + ((d - 2048u32) & 0xFC00u32), 10u32)
+    } else if d < 8192u32 {
+        (24u32 + ((d - 4096u32) >> 11u32), 4096u32 + ((d - 4096u32) & 0xF800u32), 11u32)
+    } else if d < 16384u32 {
+        (26u32 + ((d - 8192u32) >> 12u32), 8192u32 + ((d - 8192u32) & 0xF000u32), 12u32)
+    } else {
+        (28u32 + ((d - 16384u32) >> 13u32), 16384u32 + ((d - 16384u32) & 0xE000u32), 13u32)
+    }
+    let rev = bit_rev(code, 5u32)
+    let (wp1, buf1, cnt1) = put_bits(mut out, wp, buf, cnt, rev, 5u32)
+    if extra == 0u32 {
+        (wp1, buf1, cnt1)
+    } else {
+        put_bits(mut out, wp1, buf1, cnt1, d - base, extra)
+    }
+}
+
+@overflow(wrap)
+fn hash4(data: [u8], pos: u64) -> u64 {
+    let v = data[pos].to_u32()
+        | (data[pos + 1].to_u32() << 8u32)
+        | (data[pos + 2].to_u32() << 16u32)
+        | (data[pos + 3].to_u32() << 24u32)
+    (((v * 0x9E3779B1u32) >> (32u32 - HASH_BITS)) & HASH_MASK).to_u64()
+}
+
+@overflow(wrap)
+fn match_len(data: [u8], a: u64, b: u64, max_len: u64) -> u64 {
+    loop (k: u64 = 0) {
+        if k >= max_len || data[a + k] != data[b + k] {
+            break k
+        }
+        continue(k + 1)
+    }
+}
+
+// Mode 1: Fast LZ77 + fixed-Huffman deflate (BTYPE=01, BFINAL=1).
+// Requires `hash` of at least 8192 `u32` entries (32 KB), reusable across requests.
+@export("og_render_deflate")
+@overflow(wrap)
+pub fn og_render_deflate(
+    mut raw: [u8],
+    mut out: [u8],
+    crc_table: [u32],
+    mut hash: [u32],
+) -> u32 {
+    if raw.len() < RAW_LEN || crc_table.len() < 256 || hash.len() < HASH_SIZE || out.len() < 760000 {
+        return 0u32
+    }
+
+    draw_scene(mut raw)
+
+    // Clear hash table (0xFFFFFFFF = empty slot).
+    for i in 0u64..HASH_SIZE {
+        hash[i] = 0xFFFFFFFFu32
+    }
+
+    let p = write_png_header(mut out, crc_table)
+
+    // Reserve IDAT length + type
+    let idat_len_pos = p
+    let p = p + 4
+    let idat_type = p
+    out[p] = 0x49u8 // 'I'
+    out[p + 1] = 0x44u8 // 'D'
+    out[p + 2] = 0x41u8 // 'A'
+    out[p + 3] = 0x54u8 // 'T'
+    let p = p + 4
+    let z_start = p
+
+    // zlib header: CMF=0x78 (deflate, 32K window), FLG=0x01 (fastest, no dict)
+    out[p] = 0x78u8
+    out[p + 1] = 0x01u8
+    let p = p + 2
+
+    // Deflate block header: BFINAL=1, BTYPE=01 (fixed Huffman) -> 3 bits: 0b011 = 3
+    let (wp0, buf0, cnt0) = put_bits(mut out, p, 0u64, 0u32, 3u32, 3u32)
+
+    let (wp_end, buf_end, cnt_end) = loop (pos: u64 = 0, wp: u64 = wp0, buf: u64 = buf0, cnt: u32 = cnt0) {
+        if pos >= RAW_LEN {
+            break (wp, buf, cnt)
+        }
+        let rem = RAW_LEN - pos
+        let max_l = if rem < MAX_MATCH { rem } else { MAX_MATCH }
+
+        // Fast-path match checks for OG images:
+        //   1. Distance ROW_STRIDE (1201): identical pixel on the row above (captures flat bands & card body)
+        //   2. Distance 1: horizontal RLE run of the same pixel
+        //   3. 4-byte hash table fallback (handles arbitrary glyphs/edges)
+        let (best_len, best_dist): (u64, u64) = if max_l >= 3 {
+            let v_len = if pos >= ROW_STRIDE {
+                match_len(raw, pos - ROW_STRIDE, pos, max_l)
+            } else {
+                0
+            }
+            if v_len >= MAX_MATCH {
+                (v_len, ROW_STRIDE)
+            } else {
+                let r_len = if pos >= 1 {
+                    match_len(raw, pos - 1, pos, max_l)
+                } else {
+                    0
+                }
+                let (bl0, bd0) = if r_len > v_len { (r_len, 1u64) } else { (v_len, ROW_STRIDE) }
+                if bl0 >= 64 || max_l < 4 {
+                    (bl0, bd0)
+                } else {
+                    let h = hash4(raw, pos)
+                    let prev = hash[h]
+                    hash[h] = pos.to_u32()
+                    if prev != 0xFFFFFFFFu32 {
+                        let prev_u64 = prev.to_u64()
+                        let dist = pos - prev_u64
+                        if dist > 0 && dist <= WINDOW_SIZE {
+                            let h_len = match_len(raw, prev_u64, pos, max_l)
+                            if h_len > bl0 {
+                                (h_len, dist)
+                            } else {
+                                (bl0, bd0)
+                            }
+                        } else {
+                            (bl0, bd0)
+                        }
+                    } else {
+                        (bl0, bd0)
+                    }
+                }
+            }
+        } else {
+            (0, 0)
+        }
+
+        if best_len >= 3 {
+            let (wp1, buf1, cnt1) = emit_fixed_len(mut out, wp, buf, cnt, best_len.to_u32())
+            let (wp2, buf2, cnt2) = emit_fixed_dist(mut out, wp1, buf1, cnt1, best_dist.to_u32())
+            continue(pos + best_len, wp2, buf2, cnt2)
+        } else {
+            let (wp1, buf1, cnt1) = emit_fixed_lit(mut out, wp, buf, cnt, raw[pos].to_u32())
+            continue(pos + 1, wp1, buf1, cnt1)
+        }
+    }
+
+    // End-of-block symbol (256)
+    let (wp_eob, buf_eob, cnt_eob) = emit_fixed_lit(mut out, wp_end, buf_end, cnt_end, 256u32)
+
+    // Flush remaining bits (zero-padded to byte boundary)
+    let p = if cnt_eob > 0u32 {
+        out[wp_eob] = (buf_eob & 0xffu64).to_u8()
+        wp_eob + 1
+    } else {
+        wp_eob
+    }
+
+    // Adler-32 trailer
+    let adler = adler32_bytes(raw, RAW_LEN)
+    let p = put_u32_be(mut out, p, adler)
+
+    // Backfill IDAT length & CRC
+    let idat_data_len = (p - z_start).to_u32()
+    let _ = put_u32_be(mut out, idat_len_pos, idat_data_len)
+    let idat_crc = crc32_chunk(crc_table, out, idat_type, p)
+    let p = put_u32_be(mut out, p, idat_crc)
+
+    let p = write_iend(mut out, p, crc_table)
+    p.to_u32()
+}

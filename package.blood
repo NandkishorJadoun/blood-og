@@ -1,0 +1,10 @@
+Package {
+    name: "blood_og"
+    caps: []
+    ffi: Ffi {
+        symbols: ["*"]
+        common: Link {
+            ld_flags: ["--export-memory"]
+        }
+    }
+}

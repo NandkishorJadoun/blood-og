@@ -1,0 +1,13 @@
+{
+  "name": "blood-og",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:wasm": "PATH=\"/usr/lib/llvm-19/bin:$PATH\" ~/.blood/bin/blood build blood_og --target wasm32-unknown-unknown --emit cdylib --release -o dist/blood_og.wasm",
+    "check": "~/.blood/bin/blood check",
+    "bench": "bun bench.mjs",
+    "bench:node": "node bench.mjs",
+    "worker:dev": "pnpm dlx wrangler dev",
+    "worker:deploy": "pnpm dlx wrangler deploy"
+  }
+}
