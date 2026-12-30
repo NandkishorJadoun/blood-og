@@ -8,6 +8,15 @@
     "bench": "bun bench.mjs",
     "bench:node": "node bench.mjs",
     "worker:dev": "pnpm dlx wrangler dev",
-    "worker:deploy": "pnpm dlx wrangler deploy"
+    "worker:deploy": "pnpm dlx wrangler deploy",
+    "deploy": "cf deploy",
+    "dev": "cf dev",
+    "build": "cf build",
+    "cf-typegen": "cf workers types"
+  },
+  "devDependencies": {
+    "cf": "^1.4.0",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.177.0"
   }
 }

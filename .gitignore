@@ -4,3 +4,9 @@ dist/
 *.wasm
 target/
 .blood/
+
+.dev.vars*
+!.dev.vars.example
+.env*
+!.env.example
+.cloudflare/
