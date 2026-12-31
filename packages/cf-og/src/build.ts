@@ -7,12 +7,6 @@ import {
   parseColorRgba,
   parseInlineStyle,
   parseTemplateHtml,
-  h,
-  Box,
-  Text,
-  PillList,
-  Image,
-  Slot,
   compileTreeToIR,
   type AtlasFontInfo,
   type ElementNode,
@@ -26,12 +20,6 @@ export {
   parseColorRgba,
   parseInlineStyle,
   parseTemplateHtml,
-  h,
-  Box,
-  Text,
-  PillList,
-  Image,
-  Slot,
 };
 export type { AtlasFontInfo, ElementNode, ElementProps, FontSlotSpec, StyleSpec };
 

@@ -3,13 +3,17 @@
 `cf-og` is a standalone, reusable Open Graph PNG renderer with `workers-og`-inspired authoring ergonomics built for Cloudflare Workers' Free-plan **10 ms CPU limit**.
 
 The v2 architecture uses a **Static/Dynamic Split + Mini-Flex Binary IR + Dirty-Band 24-bit RGB Truecolor Compositor**:
-- At **build time**, static backgrounds, linear/radial gradients, shadows, SVG logos, and fixed chrome are rasterized via `@resvg/resvg-wasm`, sliced into horizontal bands, and pre-encoded into **byte-aligned DEFLATE sync-flush blocks** with per-band Adler-32 checksums. Dynamic elements authored as declarative flex trees (`Box`/`Text`/`PillList`/`Image`) or inline HTML+CSS (`templateHtml`) are compiled into a flat, BFS-ordered **Mini-Flex binary IR** (`BOGF`), and fonts (with fallback chains) plus curated RGBA sprites are compiled into a **sorted-codepoint atlas** (`BOGA` v2).
+- At **build time**, static backgrounds, linear/radial gradients, shadows, SVG logos, and fixed chrome are rasterized via `@resvg/resvg-wasm`, sliced into horizontal bands, and pre-encoded into **byte-aligned DEFLATE sync-flush blocks** with per-band Adler-32 checksums. Dynamic elements authored as inline HTML+CSS (`templateHtml`) are compiled into a flat, BFS-ordered **Mini-Flex binary IR** (`BOGF`), and fonts (with fallback chains) plus curated RGBA sprites are compiled into a **sorted-codepoint atlas** (`BOGA` v2).
 - At **request time**, the zero-import Blood `wasm32` engine performs a non-recursive 2-pass flexbox layout, copies static RGB pixels **only for dirty bands**, composites anti-aliased shapes/sprites/glyphs with exact Porter-Duff `source-over` blending (zero halos over gradients or glows), `memcpy`s clean pre-compressed DEFLATE blocks verbatim, deflates dirty bands with fast LZ77 fixed-Huffman + sync-flush, and combines Adler-32 checksums in **O(1)** via `adler32_combine`.
+
+## Architecture
+
+`cf-og` leads with **dynamic per-request HTML/CSS rendering** (`new ImageResponse(html, options)`) while keeping **pre-compiled static templates (`template.bin`)** as an optional fast path for complex backgrounds that would otherwise exceed Cloudflare Workers' Free-plan 10 ms CPU limit.
 
 ## Explicit Non-Goals (Out of Scope)
 
-- Arbitrary runtime HTML/CSS/SVG parsing or Yoga layout at request time
-- Runtime font decoding (`.woff`/`.ttf`/`.otf`)
+- Full CSS / Yoga layout engine parity (e.g., CSS Grid, floats, arbitrary animations)
+- Runtime font decoding (`.woff`/`.ttf`/`.otf`) — fonts are pre-baked into `atlas.bin`
 - `format: "svg"` output
 - Remote image or emoji fetching at request time
 - Full complex text shaping (RTL/bidi/HarfBuzz ligatures)
@@ -17,11 +21,12 @@ The v2 architecture uses a **Static/Dynamic Split + Mini-Flex Binary IR + Dirty-
 ## Package Exports
 
 - **`cf-og`** (runtime, zero Node dependencies, Workers/Node/Bun compatible):
-  - `new ImageResponse(compiledTemplate, values, options?)` — extends Web `Response`, defaults to `content-type: image/png` and immutable `cache-control` (disabled when `debug: true`), supports `styles`, `debug`, `timingHeaders`, and reusable `renderer`.
-  - `createRenderer(compiledTemplate, options?)` — allocates all Wasm linear-memory buffers once per isolate (configurable `maxPayloadBytes`, default `256 KiB`).
+  - `new ImageResponse(html, options?)` — primary `workers-og`-style API. Extends Web `Response`, defaults to `content-type: image/png` and immutable `cache-control` (disabled when `debug: true`).
+  - `createHtmlRenderer(config)` — allocates all Wasm linear-memory buffers once per isolate for dynamic HTML/CSS rendering (with optional `template.bin` background reuse via `useTemplate: true`).
+  - `new ImageResponse(compiledTemplate, values, options?)` / `createRenderer(compiledTemplate, options?)` — optional compiled-template fast path for static SVG chrome + dirty-band DEFLATE.
 - **`cf-og/build`** (build-time, Node/Bun):
-  - `compileTemplate(spec)` — accepts `tree` (declarative/JSX flex tree) or `templateHtml` (inline HTML+CSS+`<svg>`), `templateSvg`, `fonts`, `fallbackFonts`, `fontSlots`, `sprites`, `codepoints`, `bandHeight`, `filterMode` (`"none" | "sub"`), and `alphaBits` (`8 | 4`).
-  - `h`, `Box`, `Text`, `PillList`, `Image`, `Slot`, `parseTemplateHtml`, `parseInlineStyle`, `parseColorRgba`.
+  - `buildFontAtlas(spec)` — builds a standalone reusable `atlas.bin` + `meta` for dynamic HTML/CSS mode (no `template.bin` required).
+  - `compileTemplate(spec)` — optional fast-path compiler for pre-baked `template.bin` (static chrome) + `atlas.bin` + `manifest.bin`. Accepts `templateHtml` (inline HTML+CSS+`<svg>`) or declarative `tree`, plus `templateSvg`, `fonts`, `fallbackFonts`, `fontSlots`, `sprites`, `codepoints`, `bandHeight`, `filterMode` (`"none" | "sub"`), and `alphaBits` (`8 | 4`).
   - `loadGoogleFont({ family, weight, text?, cacheDir? })` — disk-cached Google Fonts fetcher using legacy `User-Agent` to obtain `.ttf`/`.woff`.
   - `woffToSfnt`, `parseSfntMetrics`, `DEFAULT_CODEPOINTS`.
 - **`cf-og` CLI** (`packages/cf-og/bin/cf-og.mjs`):

@@ -473,7 +473,7 @@ export function parseJustify(val: unknown): number {
 // Declarative / JSX-compatible Element Helpers
 // ---------------------------------------------------------------------------
 
-export function h(
+function h(
   type: string,
   props: ElementProps = {},
   ...children: Array<ChildInput | Array<ElementNode | string>>
@@ -481,14 +481,6 @@ export function h(
   const flat = children.flat(Infinity).filter((c): c is ElementNode | string => c != null && c !== false);
   return { type, props: props ?? {}, children: flat };
 }
-
-export const Box = (props: ElementProps = {}, ...children: ChildInput[]): ElementNode =>
-  h("box", props, ...children);
-export const Text = (props: ElementProps = {}, ...children: ChildInput[]): ElementNode =>
-  h("text", props, ...children);
-export const PillList = (props: ElementProps = {}): ElementNode => h("pill-list", props);
-export const Image = (props: ElementProps = {}): ElementNode => h("image", props);
-export const Slot = (props: ElementProps = {}): ElementNode => h("slot", props);
 
 // ---------------------------------------------------------------------------
 // Zero-Dependency HTML + Inline CSS Parser

@@ -8,49 +8,97 @@ See [docs/DESIGN.md](./docs/DESIGN.md) for the v2 binary format (`BOGT` / `BOGA`
 
 ## What's in v2
 
-- **Two rendering modes sharing the same Blood `wasm32` engine**:
-  - **Compiled mode**: `new ImageResponse(compiled, values, options)` — static SVG chrome + pre-compressed dirty-band DEFLATE (`2–6 ms` warm CPU on Workers).
-  - **Dynamic per-request HTML/CSS mode**: `new ImageResponse(htmlString, { renderer, width, height })` via `createHtmlRenderer` — zero-dependency HTML/CSS parser (`packages/cf-og/src/ir-compiler.ts`) compiles arbitrary per-request HTML trees directly into `BOGF` Mini-Flex IR with optional `template.bin` or template-less solid / 2-stop CSS `linear-gradient` fills and per-request `width`/`height` (up to `maxWidth × maxHeight`), with `0 B` Wasm memory growth.
+- **Dynamic per-request HTML/CSS mode (primary API)**: `new ImageResponse(htmlString, { renderer, width, height })` via `createHtmlRenderer` — zero-dependency HTML/CSS parser (`packages/cf-og/src/ir-compiler.ts`) compiles arbitrary per-request HTML trees directly into `BOGF` Mini-Flex IR with solid / 2-stop CSS `linear-gradient` fills (or an optional `template.bin` background) and per-request `width`/`height` (up to `maxWidth × maxHeight`), with `0 B` Wasm memory growth.
+- **Optional compiled-template fast path**: `new ImageResponse(compiled, values, options)` — pre-baked static SVG chrome + pre-compressed dirty-band DEFLATE (`2–6 ms` warm CPU on Workers Free, even with radial gradients, drop shadows, and logos).
 - **24-bit RGB truecolor compositing**: real Porter-Duff `source-over` alpha blending for text, rounded rects, borders, dynamic colors/opacity, and RGBA sprites/avatars — zero AA halos over gradients, glows, or drop shadows.
-- **Mini-Flex IR runtime layout** (zero recursion): `row`/`column`/`wrap`, `gap`/`rowGap`/`columnGap`, `padding`, `alignItems`, `justifyContent`, `flexGrow`, `position: absolute`, explicit `\n`, word wrap, ellipsis truncation (`…`), width-measured font-size stepping, conditional `hideIfEmpty`, and wrapping `PillList`.
+- **Mini-Flex IR runtime layout** (zero recursion): `row`/`column`/`wrap`, `gap`/`rowGap`/`columnGap`, `padding`, `alignItems`, `justifyContent`, `flexGrow`, `position: absolute`, explicit `\n`, word wrap, ellipsis truncation (`…`), width-measured font-size stepping, conditional `hideIfEmpty`, and wrapping `<pill-list>`.
 - **Sorted-codepoint Atlas v2 (`BOGA`)**: O(log N) binary search across full 1–4 byte UTF-8, build-time `fallbackFonts` (e.g. `₹` + accented Latin + smart quotes + `€`/`£`/`·`/`…`), 8-bit or 4-bit alpha, and curated RGBA SVG sprites.
-- **Per-request dynamic styling & images**: override any named node's `color`, `backgroundColor`, `borderColor`, `opacity`, `visible`, or `sprite`, and pass inline pre-decoded RGBA avatars.
 - **Dirty-band PNG encoding**: clean bands are `memcpy`'d as pre-compressed byte-aligned DEFLATE sync-flush blocks; dirty bands are LZ77 fixed-Huffman encoded on the fly; Adler-32 combines across all bands in O(1) via `adler32_combine`.
 
 ## Usage
 
-### 1. Compile a template at build time (`cf-og/build` or CLI)
+### 1. Build a reusable font atlas (`cf-og/build`)
+
+```js
+import fs from "node:fs";
+import { buildFontAtlas } from "cf-og/build";
+
+const { atlas, meta } = await buildFontAtlas({
+  fonts: {
+    sans: fs.readFileSync("fonts/inter-regular.woff"),
+    mono: fs.readFileSync("fonts/ibm-plex-mono.woff"),
+  },
+  fontSlots: {
+    title48: { font: "sans", size: 48, weight: 700, lineHeight: 56 },
+    body24: { font: "sans", size: 24, weight: 400, lineHeight: 32 },
+    mono16: { font: "mono", size: 16, weight: 500, lineHeight: 22 },
+  },
+});
+
+fs.writeFileSync("assets/atlas.bin", atlas);
+fs.writeFileSync("assets/meta.json", JSON.stringify(meta, null, 2));
+```
+
+### 2. Render arbitrary HTML/CSS in a Cloudflare Worker (`cf-og`)
+
+```js
+import wasm from "cf-og/wasm";
+import atlas from "./assets/atlas.bin";
+import meta from "./assets/meta.json";
+import { ImageResponse, createHtmlRenderer } from "cf-og";
+
+const renderer = createHtmlRenderer({
+  wasm,
+  atlas,
+  meta,
+  maxWidth: 1200,
+  maxHeight: 630,
+});
+
+export default {
+  async fetch(request) {
+    const title = new URL(request.url).searchParams.get("title") ?? "Hello from cf-og";
+
+    return new ImageResponse(
+      `<div style="display:flex;flex-direction:column;justify-content:center;width:100vw;height:100vh;padding:72px;gap:20px;background:linear-gradient(180deg,#0f172a,#1e293b);">
+         <h1 data-max-lines="2" data-ellipsis="true" style="font-family:sans;font-size:48px;color:#f8fafc;">${title}</h1>
+         <p style="font-family:sans;font-size:24px;color:#cbd5e1;">Rendered on Cloudflare Workers with zero Wasm memory growth.</p>
+       </div>`,
+      { renderer, width: 1200, height: 630, timingHeaders: true },
+    );
+  },
+};
+```
+
+`ImageResponse` defaults to `content-type: image/png` and `cache-control: public, immutable, no-transform, max-age=31536000` (switched to `no-cache, no-store` when `debug: true` unless overridden).
+
+### Optional: Compiled template fast path (`template.bin`)
+
+If you have heavy static backgrounds (radial gradients, drop shadows, SVG logos, or `1200×630` diagonal gradients) and need to stay strictly under Cloudflare Workers Free's **10 ms CPU limit** (`3–6 ms` warm median CPU), pre-compile a template at build time:
 
 ```sh
-node packages/cf-og/bin/cf-og.mjs compile examples/indian-subreddits.config.mjs --out assets/out
+node packages/cf-og/bin/cf-og.mjs compile examples/html-template.config.mjs --out assets/out
 ```
 
 See both examples:
-- [examples/indian-subreddits.config.mjs](./examples/indian-subreddits.config.mjs) — declarative flex tree + static SVG chrome + fallback fonts + sprites + avatar slot.
 - [examples/html-template.config.mjs](./examples/html-template.config.mjs) — inline HTML + CSS + embedded `<svg>` chrome compiled via `templateHtml`.
-
-### 2. Render in a Cloudflare Worker (`cf-og`)
+- [examples/indian-subreddits.config.mjs](./examples/indian-subreddits.config.mjs) — `templateHtml` + static SVG chrome + fallback fonts + sprites + avatar slot.
 
 ```js
-import wasm from "./dist/cf_og.wasm";
+import wasm from "cf-og/wasm";
 import { bindWasm } from "./assets/out/index.js";
 import { ImageResponse } from "cf-og";
 
 const compiled = bindWasm(wasm);
 
 export default {
-  async fetch(request) {
+  async fetch() {
     return new ImageResponse(
       compiled,
       {
-        eyebrow: "COMMUNITY DOSSIER",
-        badge: "verified",
-        subtitle: "Bangalore · Karnataka",
         title: "r/bangalore",
         description: "News, café guides, and daily discussion — from ₹120 filter coffee to tech & transit.",
         pills: ["Karnataka", "City", "English", "Bengaluru"],
-        statLabel: "820K members",
-        host: "indiansubreddits.com",
       },
       {
         debug: false,
@@ -64,8 +112,6 @@ export default {
   },
 };
 ```
-
-`ImageResponse` defaults to `content-type: image/png` and `cache-control: public, immutable, no-transform, max-age=31536000` (switched to `no-cache, no-store` when `debug: true` unless overridden).
 
 ## Benchmarks (`cf-og` v2)
 

@@ -61,20 +61,6 @@
       "letterSpacing": -0.02
     },
     {
-      "font": "newsreader",
-      "size": 52,
-      "weight": 600,
-      "lineHeight": 58,
-      "letterSpacing": -0.02
-    },
-    {
-      "font": "newsreader",
-      "size": 44,
-      "weight": 600,
-      "lineHeight": 50,
-      "letterSpacing": -0.02
-    },
-    {
       "font": "jakarta",
       "size": 25,
       "weight": 400,
@@ -101,6 +87,20 @@
       "weight": 500,
       "lineHeight": 22,
       "letterSpacing": 0.02
+    },
+    {
+      "font": "newsreader",
+      "size": 52,
+      "weight": 600,
+      "lineHeight": 57,
+      "letterSpacing": -0.02
+    },
+    {
+      "font": "newsreader",
+      "size": 44,
+      "weight": 600,
+      "lineHeight": 48,
+      "letterSpacing": -0.02
     }
   ],
   "templateDeflateBytes": 17099
