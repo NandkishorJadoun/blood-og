@@ -1,0 +1,18 @@
+import { defineConfig } from "tsdown";
+
+export default defineConfig({
+  entry: {
+    index: "src/index.ts",
+    build: "src/build.ts",
+  },
+  format: ["esm"],
+  dts: true,
+  sourcemap: true,
+  clean: false,
+  fixedExtension: false,
+  target: "es2024",
+  platform: "neutral",
+  deps: {
+    neverBundle: ["@resvg/resvg-wasm", /^node:/],
+  },
+});

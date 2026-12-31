@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { compileTemplate } from "../src-js/build.js";
+import { compileTemplate } from "../dist/build.js";
 
 const args = process.argv.slice(2);
 const cmd = args[0];
 
 if (cmd !== "compile" || !args[1]) {
-  console.error("Usage: blood-og compile <config.mjs> [--out <dir>]");
+  console.error("Usage: cf-og compile <config.mjs> [--out <dir>]");
   process.exit(1);
 }
 
@@ -24,7 +24,7 @@ const compiled = await compileTemplate(spec);
 compiled.writeTo(outDir);
 
 console.log(
-  `blood-og v2: compiled ${compiled.meta.nodeCount} IR nodes / ${compiled.meta.slots.length} slots (${compiled.meta.width}x${compiled.meta.height}, ${compiled.meta.bandCount} bands @ ${compiled.meta.bandHeight}px, ${compiled.meta.filterMode}) -> ${outDir}`,
+  `cf-og v2: compiled ${compiled.meta.nodeCount} IR nodes / ${compiled.meta.slots.length} slots (${compiled.meta.width}x${compiled.meta.height}, ${compiled.meta.bandCount} bands @ ${compiled.meta.bandHeight}px, ${compiled.meta.filterMode}) -> ${outDir}`,
 );
 console.log(`  template.bin : ${compiled.template.length.toLocaleString()} B (pre-deflated bands: ${compiled.meta.templateDeflateBytes.toLocaleString()} B)`);
 console.log(`  atlas.bin    : ${compiled.atlas.length.toLocaleString()} B (${compiled.meta.fontSlots} font slots, ${Object.keys(compiled.meta.sprites).length} sprites)`);

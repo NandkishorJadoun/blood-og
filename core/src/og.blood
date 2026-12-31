@@ -1,6 +1,6 @@
-namespace blood_og
+namespace cf_og
 
-// blood-og v2 — Static/Dynamic Split + Mini-Flex IR + Dirty-Band Truecolor Compositor
+// cf-og v2 — Static/Dynamic Split + Mini-Flex IR + Dirty-Band Truecolor Compositor
 //
 // Zero Wasm imports and zero per-request heap allocations:
 //   - Caller allocates `raw` (W * H * 3 RGB), `band_buf` (band_h * (1 + W * 3)),
@@ -68,7 +68,6 @@ const FLAG_STATIC_TEXT: u8 = 128u8
 // IR extra_flags (u16 at byte 62)
 const XFLAG_WIDTH_STEP: u32 = 1u32
 const XFLAG_ELLIPSIS: u32 = 4u32
-const XFLAG_FLEX_SHRINK: u32 = 8u32
 const XFLAG_HIDE_FALSY: u32 = 16u32
 
 // Payload flags & slot kinds
@@ -77,8 +76,6 @@ const PAYLOAD_DEBUG: u8 = 1u8
 // Manifest header flags (u32 at offset 28)
 const MFLAG_SOLID_BG: u32 = 1u32
 const MFLAG_ROOT_GRAD: u32 = 2u32
-const PSLOT_TEXT: u8 = 0u8
-const PSLOT_LIST: u8 = 1u8
 const PSLOT_RGBA: u8 = 2u8
 const PSLOT_SPRITE: u8 = 3u8
 
@@ -155,7 +152,6 @@ fn put_u32_be(mut dst: [u8], pos: u64, val: u32) -> u64 {
     pos + 4
 }
 
-@overflow(wrap)
 fn rgba_r(c: u32) -> u64 { (c & 0xFFu32).to_u64() }
 
 @overflow(wrap)
@@ -316,7 +312,7 @@ fn draw_debug_box_rgb(
 
 // Fast exact SDF anti-aliased rounded rectangle with optional border width.
 @overflow(wrap)
-fn draw_rounded_rect_rgb(
+priv fn draw_rounded_rect_rgb(
     mut raw: [u8],
     width: i64,
     height: i64,
@@ -675,7 +671,7 @@ fn blit_glyph_rgb(
 }
 
 @overflow(wrap)
-fn blit_span_rgb(
+priv fn blit_span_rgb(
     mut raw: [u8],
     width: i64,
     height: i64,
@@ -1264,7 +1260,7 @@ fn match_len(data: [u8], a: u64, b: u64, max_len: u64) -> u64 {
 // ending byte-aligned with an empty stored sync-flush block (`00 00 FF FF`).
 // Note: window stays strictly inside `band_buf[0..band_len]` (zero cross-band refs).
 @overflow(wrap)
-fn deflate_band_sync_flush(
+priv fn deflate_band_sync_flush(
     band_buf: [u8],
     band_len: u64,
     row_stride: u64,

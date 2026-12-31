@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import zlib from "node:zlib";
 import { performance } from "node:perf_hooks";
-import { ImageResponse, createRenderer, createHtmlRenderer } from "./src-js/index.js";
-import { compileTemplate } from "./src-js/build.js";
+import { ImageResponse, createRenderer, createHtmlRenderer } from "../packages/cf-og/dist/index.js";
+import { compileTemplate } from "../packages/cf-og/dist/build.js";
 
-const WASM_PATH = "dist/blood_og.wasm";
+const WASM_PATH = "packages/cf-og/dist/cf_og.wasm";
 const OUT_DIR = "assets/out";
 
 const CRC_TABLE = new Uint32Array(256);
@@ -167,7 +167,7 @@ const meta = JSON.parse(fs.readFileSync(`${OUT_DIR}/meta.json`, "utf8"));
 const wasm = new WebAssembly.Module(wasmBytes);
 const compiled = { wasm, template, atlas, manifest, meta };
 
-console.log(`=== blood-og v2 Benchmark (Static/Dynamic Split + Mini-Flex IR + Dirty-Band RGB) ===`);
+console.log(`=== cf-og v2 Benchmark (Static/Dynamic Split + Mini-Flex IR + Dirty-Band RGB) ===`);
 console.log(`Wasm binary  : ${wasmBytes.length.toLocaleString()} B raw / ${zlib.gzipSync(wasmBytes).length.toLocaleString()} B gzip`);
 console.log(`template.bin : ${template.length.toLocaleString()} B raw / ${zlib.gzipSync(template).length.toLocaleString()} B gzip (${meta.bandCount} bands @ ${meta.bandHeight}px, ${meta.templateDeflateBytes.toLocaleString()} B pre-deflated)`);
 console.log(`atlas.bin    : ${atlas.length.toLocaleString()} B raw / ${zlib.gzipSync(atlas).length.toLocaleString()} B gzip (${meta.fontSlots} font slots, ${Object.keys(meta.sprites).length} sprites)`);
@@ -221,16 +221,16 @@ fs.writeFileSync("dist/v2-bangalore-debug.png", dbgPng);
 console.log(`  debug     : ${dbgPng.length.toLocaleString().padStart(7)} B  (PASS -> dist/v2-bangalore-debug.png)`);
 
 // Also test the HTML template example end-to-end
-const htmlMod = await import("./examples/html-template.config.mjs");
+const htmlMod = await import("../examples/html-template.config.mjs");
 const htmlCompiled = await compileTemplate(htmlMod.default);
 const htmlRes = new ImageResponse(
   { wasm, ...htmlCompiled },
   {
-    badge: "BLOOD-OG V2 HTML",
+    badge: "CF-OG V2 HTML",
     title: "Workers-OG ergonomics inside 10 ms CPU",
     subtitle: "Compiled from inline HTML + CSS + SVG at build time. Composited in truecolor RGB with zero halos.",
     tags: ["Mini-Flex IR", "Dirty-Band PNG", "Unicode ₹ € £", "Zero Imports"],
-    author: "blood-og.dev",
+    author: "cf-og.dev",
   },
 );
 const htmlPng = new Uint8Array(await htmlRes.arrayBuffer());
@@ -296,7 +296,7 @@ const DYN_SAMPLES = [
       </div>
       <div style="display:flex;flex-direction:row;justify-content:space-between;align-items:center;width:100%;">
         <pill-list data-items="HTML -> BOGF,Linear Gradient,₹ € £,0 B growth" data-baseline-offset="20" style="display:flex;flex-wrap:wrap;gap:10px;height:30px;" data-pill-style="font-family:mono;font-size:15px;color:#e0e7ff;background-color:#1e1b4b;border:1px solid #4338ca;border-radius:6px;padding:0 12px;" />
-        <span style="font-family:mono;font-size:16px;color:#9ca3af;">blood-og.dev</span>
+        <span style="font-family:mono;font-size:16px;color:#9ca3af;">cf-og.dev</span>
       </div>
     </div>`,
   },
@@ -349,7 +349,7 @@ for (const d of DYN_SAMPLES) {
   const outPath = `dist/v2-${d.name}.png`;
   fs.writeFileSync(outPath, png);
   console.log(
-    `  ${d.name.padEnd(12)}: ${png.length.toLocaleString().padStart(7)} B  (${d.width}x${d.height}, ${res.headers.get("x-blood-og-nodes")} nodes, ${res.headers.get("x-blood-og-ir-bytes")} B IR, PASS -> ${outPath})`,
+    `  ${d.name.padEnd(12)}: ${png.length.toLocaleString().padStart(7)} B  (${d.width}x${d.height}, ${res.headers.get("x-cf-og-nodes")} nodes, ${res.headers.get("x-cf-og-ir-bytes")} B IR, PASS -> ${outPath})`,
   );
 }
 for (let i = 0; i < 20; i++) {

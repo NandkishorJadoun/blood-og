@@ -1,38 +1,26 @@
 {
-  "name": "blood-og",
-  "version": "0.1.0",
-  "private": false,
+  "name": "cf-og-monorepo",
+  "private": true,
   "type": "module",
-  "bin": {
-    "blood-og": "./bin/blood-og.mjs"
-  },
-  "exports": {
-    ".": {
-      "types": "./src-js/index.d.ts",
-      "import": "./src-js/index.js"
-    },
-    "./build": {
-      "types": "./src-js/build.d.ts",
-      "import": "./src-js/build.js"
-    }
-  },
   "scripts": {
-    "compile:example": "node bin/blood-og.mjs compile examples/indian-subreddits.config.mjs --out assets/out",
-    "build:wasm": "PATH=\"/usr/lib/llvm-19/bin:$PATH\" ~/.blood/bin/blood build blood_og --target wasm32-unknown-unknown --emit cdylib --release -o dist/blood_og.wasm",
-    "check": "~/.blood/bin/blood check",
-    "bench": "bun bench.mjs",
-    "bench:node": "node bench.mjs",
-    "worker:dev": "pnpm dlx wrangler dev",
-    "worker:deploy": "pnpm dlx wrangler deploy",
-    "deploy": "cf deploy",
-    "dev": "cf dev",
-    "build": "cf build",
-    "cf-typegen": "cf workers types"
+    "build:wasm": "cd core && PATH=\"/usr/lib/llvm-19/bin:$PATH\" ~/.blood/bin/blood build cf_og --target wasm32-unknown-unknown --emit cdylib --release -o ../packages/cf-og/dist/cf_og.wasm",
+    "build:ts": "pnpm --filter cf-og run build:ts",
+    "build": "pnpm run build:ts && pnpm run build:wasm",
+    "typecheck": "tsc --noEmit && pnpm --filter cf-og run typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "ci": "pnpm run check && pnpm run typecheck && pnpm run build && pnpm run test",
+    "check": "cd core && ~/.blood/bin/blood check",
+    "compile:example": "node packages/cf-og/bin/cf-og.mjs compile examples/indian-subreddits.config.mjs --out assets/out",
+    "bench": "bun bench/bench.mjs",
+    "bench:node": "node bench/bench.mjs",
+    "dev": "pnpm --filter @cf-og/playground run dev",
+    "deploy": "pnpm --filter @cf-og/playground run deploy",
+    "cf-typegen": "pnpm --filter @cf-og/playground run cf-typegen"
   },
   "devDependencies": {
-    "@resvg/resvg-wasm": "^2.6.2",
-    "cf": "^1.4.0",
+    "@types/node": "^26.6.12",
     "typescript": "^7.1.2",
-    "wrangler": "^4.177.0"
+    "vitest": "^5.1.2"
   }
 }

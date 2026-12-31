@@ -7,10 +7,16 @@
     "strict": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "types": ["node"]
   },
   "include": [
-    "**/*",
-    ".cloudflare/types"
+    "packages/*/src/**/*.ts",
+    "playground/**/*.ts",
+    "playground/.cloudflare/types"
+  ],
+  "exclude": [
+    "node_modules",
+    "**/dist"
   ]
 }

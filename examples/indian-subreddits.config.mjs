@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { Box, Text, PillList, Image } from "../src-js/build.js";
+import { Box, Text, PillList, Image } from "../packages/cf-og/dist/build.js";
 
 const THEME = {
   page: "#f7f4ee",
