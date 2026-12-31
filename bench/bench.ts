@@ -6,6 +6,7 @@ import { createHtmlRenderer, ImageResponse } from '../packages/cf-og/dist/index.
 
 const WASM_PATH = 'packages/cf-og/dist/cf_og.wasm'
 const OUT_DIR = 'assets/out'
+const chunkTypeDecoder = new TextDecoder('ascii')
 
 interface PngIhdr {
   width: number
@@ -94,7 +95,7 @@ function verifyPngRgb(png: Uint8Array, width: number, height: number, label: str
 
   while (pos < png.length) {
     const len = view.getUint32(pos, false)
-    const type = String.fromCharCode(...png.subarray(pos + 4, pos + 8))
+    const type = chunkTypeDecoder.decode(png.subarray(pos + 4, pos + 8))
     const dataStart = pos + 8
     const dataEnd = dataStart + len
     const storedCrc = view.getUint32(dataEnd, false)
@@ -140,7 +141,7 @@ function verifyPngRgb(png: Uint8Array, width: number, height: number, label: str
 }
 
 function stats(arr: number[]): TimingStats {
-  const s = [...arr].sort((a, b) => a - b)
+  const s = arr.toSorted((a, b) => a - b)
   return {
     median: s[Math.floor(s.length / 2)],
     p95: s[Math.min(s.length - 1, Math.floor(s.length * 0.95))],

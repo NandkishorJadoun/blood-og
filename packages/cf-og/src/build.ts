@@ -230,11 +230,13 @@ export async function loadGoogleFont({
     return fs.readFileSync(cachePath)
   }
 
-  let url = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family)}:wght@${weight}`
+  const url = new URL('https://fonts.googleapis.com/css2')
+  url.searchParams.set('family', `${family}:wght@${weight}`)
   if (text)
-    url += `&text=${encodeURIComponent(text)}`
+    url.searchParams.set('text', text)
 
   const cssRes = await fetch(url, {
+    signal: AbortSignal.timeout(15_000),
     headers: {
       'User-Agent':
         'Mozilla/5.0 (Macintosh; U; Intel Mac OS X 10_6_8; de-at) AppleWebKit/533.21.1 (KHTML, like Gecko) Version/5.0.5 Safari/533.21.1',
@@ -249,7 +251,9 @@ export async function loadGoogleFont({
     throw new Error(`Could not find ttf/otf/woff URL in Google Fonts response for ${family} ${weight}`)
   }
   const fontUrl = match[1]!.replace(/['"]/g, '')
-  const fontRes = await fetch(fontUrl)
+  const fontRes = await fetch(fontUrl, {
+    signal: AbortSignal.timeout(15_000),
+  })
   if (!fontRes.ok) {
     throw new Error(`Google Fonts binary download failed (${fontRes.status}) from ${fontUrl}`)
   }
