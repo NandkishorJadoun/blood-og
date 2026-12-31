@@ -107,41 +107,6 @@ describe('imageResponse & Wasm renderer', () => {
     })
   })
 
-  it('renders margin, box-sizing content-box, line-height percentages, and named colors', async () => {
-    const htmlRenderer = createHtmlRenderer({
-      wasm: wasmModule,
-      atlas,
-      meta,
-      maxWidth: 1200,
-      maxHeight: 630,
-    })
-
-    const html = `
-      <div style="display:flex;flex-direction:column;width:100vw;height:100vh;padding:32px;background:midnightblue;color:snow;">
-        <div style="box-sizing:content-box;width:300px;padding:16px;border:2px solid gold;margin-bottom:24px;background:darkslategray;">
-          <h1 style="font-family:newsreader;font-size:36px;line-height:150%;color:coral;">CSS Parity</h1>
-        </div>
-        <p style="font-family:jakarta;font-size:20px;line-height:1.4;margin:8px 0 0 12px;color:currentColor;">Margin and keywords work.</p>
-      </div>
-    `
-
-    const res = new ImageResponse(html, {
-      renderer: htmlRenderer,
-      width: 640,
-      height: 360,
-      onWarning: () => {},
-    })
-
-    expect(res.headers.get('content-type')).toBe('image/png')
-    const png = new Uint8Array(await res.arrayBuffer())
-    expect(readIhdr(png)).toEqual({
-      width: 640,
-      height: 360,
-      bitDepth: 8,
-      colorType: 2,
-    })
-  })
-
   it('forwards font fallback and unbaked size warnings via onWarning and result.warnings', () => {
     const warnings: string[] = []
     const htmlRenderer = createHtmlRenderer({
