@@ -27,12 +27,16 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify Blood compiler is available
+      - name: Install Blood compiler and Wasm linker
+        env:
+          BLOOD_VERSION: 0.0.28
         run: |
-          if [ ! -x "$HOME/.blood/bin/blood" ]; then
-            echo "::error::Blood compiler is required to build dist/cf_og.wasm for publishing. Install Blood in this workflow or publish manually for now."
-            exit 1
-          fi
+          sudo apt-get update
+          sudo apt-get install -y lld
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+          wasm-ld --version
 
       - name: Build & verify
         run: pnpm run ci

@@ -20,6 +20,17 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Install Blood compiler and Wasm linker
+        env:
+          BLOOD_VERSION: 0.0.28
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lld
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+          wasm-ld --version
+
       - name: Lint
         run: pnpm run lint
 
@@ -32,17 +43,12 @@ jobs:
       - name: Knip
         run: pnpm run knip
 
-      - name: Run unit tests
-        run: pnpm exec vitest run packages/cf-og/test/ir-compiler.test.ts
-
-      - name: Check & build Blood Wasm (when Blood is installed)
+      - name: Check & build Blood Wasm
         run: |
-          if [ -x "$HOME/.blood/bin/blood" ]; then
-            pnpm run check
-            cd core && "$HOME/.blood/bin/blood" lint --dead
-            cd ..
-            pnpm run build:wasm
-            pnpm run test
-          else
-            echo "::notice::Blood compiler not installed; skipped Wasm build and render integration tests."
-          fi
+          pnpm run check
+          cd core && "$HOME/.blood/bin/blood" lint --dead
+          cd ..
+          pnpm run build:wasm
+
+      - name: Run unit tests
+        run: pnpm run test
