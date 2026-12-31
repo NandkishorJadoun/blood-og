@@ -1,61 +1,65 @@
-# blood-og Library Design
+# blood-og v2 Design
 
-`blood-og` is a standalone, reusable Open Graph PNG renderer with `workers-og`-inspired ergonomics built for Cloudflare Workers' Free-plan **10 ms CPU limit**.
+`blood-og` is a standalone, reusable Open Graph PNG renderer with `workers-og`-inspired authoring ergonomics built for Cloudflare Workers' Free-plan **10 ms CPU limit**.
 
-To keep warm render time at **~2 ms CPU on Workers Free** (~0.95 ms locally on V8) with **zero per-request heap allocations**, all HTML/SVG chrome rendering, font decoding, and glyph rasterization run **at build time**. At request time, the Blood `wasm32` engine is a pure data-driven binary blitter + fast LZ77 fixed-Huffman PNG encoder.
+The v2 architecture uses a **Static/Dynamic Split + Mini-Flex Binary IR + Dirty-Band 24-bit RGB Truecolor Compositor**:
+- At **build time**, static backgrounds, linear/radial gradients, shadows, SVG logos, and fixed chrome are rasterized via `@resvg/resvg-wasm`, sliced into horizontal bands, and pre-encoded into **byte-aligned DEFLATE sync-flush blocks** with per-band Adler-32 checksums. Dynamic elements authored as declarative flex trees (`Box`/`Text`/`PillList`/`Image`) or inline HTML+CSS (`templateHtml`) are compiled into a flat, BFS-ordered **Mini-Flex binary IR** (`BOGF`), and fonts (with fallback chains) plus curated RGBA sprites are compiled into a **sorted-codepoint atlas** (`BOGA` v2).
+- At **request time**, the zero-import Blood `wasm32` engine performs a non-recursive 2-pass flexbox layout, copies static RGB pixels **only for dirty bands**, composites anti-aliased shapes/sprites/glyphs with exact Porter-Duff `source-over` blending (zero halos over gradients or glows), `memcpy`s clean pre-compressed DEFLATE blocks verbatim, deflates dirty bands with fast LZ77 fixed-Huffman + sync-flush, and combines Adler-32 checksums in **O(1)** via `adler32_combine`.
 
 ## Explicit Non-Goals (Out of Scope)
 
-- Arbitrary runtime HTML/CSS/SVG layout or parsing
+- Arbitrary runtime HTML/CSS/SVG parsing or Yoga layout at request time
 - Runtime font decoding (`.woff`/`.ttf`/`.otf`)
 - `format: "svg"` output
-- Remote emoji fetching at request time
-- Per-request dynamic multi-color gradients
+- Remote image or emoji fetching at request time
+- Full complex text shaping (RTL/bidi/HarfBuzz ligatures)
 
 ## Package Exports
 
-- **`blood-og`** (runtime, zero Node dependencies, Workers-compatible):
-  - `new ImageResponse(compiledTemplate, values, options?)` — extends Web `Response`, sets `Content-Type: image/png`, supports `{ status, headers, debug }`.
-  - `createRenderer(compiledTemplate)` — creates/caches a reusable Wasm instance + static buffers once per isolate.
+- **`blood-og`** (runtime, zero Node dependencies, Workers/Node/Bun compatible):
+  - `new ImageResponse(compiledTemplate, values, options?)` — extends Web `Response`, defaults to `content-type: image/png` and immutable `cache-control` (disabled when `debug: true`), supports `styles`, `debug`, `timingHeaders`, and reusable `renderer`.
+  - `createRenderer(compiledTemplate, options?)` — allocates all Wasm linear-memory buffers once per isolate (configurable `maxPayloadBytes`, default `256 KiB`).
 - **`blood-og/build`** (build-time, Node/Bun):
-  - `loadGoogleFont({ family, weight, text?, cacheDir? })` — fetches Google Fonts via legacy `User-Agent` to obtain `.ttf`/`.woff` bytes and caches them on disk.
-  - `compileTemplate(input)` — accepts a template definition (background SVG chrome, palette theme, fonts, groups, and named slots) and emits `template.bin`, `palette.bin`, `atlas.bin`, `manifest.bin`, and optional JS/TS wrapper files.
+  - `compileTemplate(spec)` — accepts `tree` (declarative/JSX flex tree) or `templateHtml` (inline HTML+CSS+`<svg>`), `templateSvg`, `fonts`, `fallbackFonts`, `fontSlots`, `sprites`, `codepoints`, `bandHeight`, `filterMode` (`"none" | "sub"`), and `alphaBits` (`8 | 4`).
+  - `h`, `Box`, `Text`, `PillList`, `Image`, `Slot`, `parseTemplateHtml`, `parseInlineStyle`, `parseColorRgba`.
+  - `loadGoogleFont({ family, weight, text?, cacheDir? })` — disk-cached Google Fonts fetcher using legacy `User-Agent` to obtain `.ttf`/`.woff`.
+  - `woffToSfnt`, `parseSfntMetrics`, `DEFAULT_CODEPOINTS`.
 - **`blood-og` CLI** (`bin/blood-og.mjs`):
   - `blood-og compile <config.mjs> --out <dir>`
 
-## Binary Asset Format
+## Binary Asset Format (v2, all little-endian)
 
-A compiled template produces four flat binary assets (all little-endian integers):
+A compiled template produces three flat binary assets plus `meta.json` and generated ES/TypeScript wrappers (`index.js`, `index.d.ts`):
 
-1. **`template.bin`** — `height * (1 + width)` bytes. Pre-baked 8-bit indexed card chrome with PNG filter byte `0` (`None`) at column 0 of every row.
-2. **`palette.bin`** — `768` bytes (`256 × 3` RGB triplets):
-   - Indices `0..127`: 8 pre-blended **16-step anti-aliasing ramps** (single-instruction LUT lookup at runtime, zero alpha math)
-   - Indices `128..134`: exact solid theme tokens (`page`, `surface`, `line`, `lineSoft`, `accent`, `accentSoft`, `onAccent`)
-   - Indices `135..255`: quantized static chrome colors (radial glow, drop shadow, badges)
-3. **`atlas.bin`** — magic `"BOGA"` (`0x41474F42`), font table (16 B/slot), glyph table (12 B/glyph with exact SFNT `hmtx` advances), and tightly cropped 4-bit alpha bitmaps (2 pixels/byte).
-4. **`manifest.bin`** — magic `"BOGM"` (`0x4D474F42`), version `1`:
-   - Header (24 B): `magic`, `version`, `width`, `height`, `slot_count`, `group_count`, `debug_ramp_base`, `debug_line_idx`, `reserved`
-   - Group table (`12` B each): `{ x: i16, y_min: i16, y_max: i16, align: u8, pad: u8, reserved: u32 }` — enables vertical auto-centering of stacked slots (e.g. optional subtitle + wrapping title + description)
-   - Slot table (`40` B each):
-     - `kind`: `0 = TEXT`, `1 = PILL_TEXT`, `2 = PILL_LIST`, `3 = RECT`
-     - `flags`: bit 0 `UPPERCASE`, bit 1 `HAS_BORDER`, bit 2 `HIDE_IF_EMPTY`, bit 3 `FLOW_VERTICAL`
-     - `align`: `0 = left`, `1 = center`, `2 = right`
-     - `max_lines`, `group_id`, `font_slot`, `ramp_base`, `bg_idx`, `bg_aa_ramp`, `border_idx`, `border_aa_ramp`, `radius`
-     - `x`, `y`, `max_width`, `height`, `pad_x`, `gap`, `letter_spacing_q8`, `baseline_offset`
-     - `alt_font_1`, `alt_font_2`, `alt_len_1`, `alt_len_2` (dynamic font-size stepping for long titles)
+1. **`template.bin`** — magic `"BOGT"` (`0x54474F42`), version `2`:
+   - Header (32 B): `magic`, `version`, `color_mode` (`0` = 24-bit RGB), `width`, `height`, `band_height` (default `16`), `band_count`, `raw_pixels_off`, `band_table_off`, `deflate_data_off`, `filter_mode` (`0` = None, `1` = Sub).
+   - Tight RGB pixel buffer: `width * height * 3` bytes (no filter byte overhead).
+   - Band table (`16` B/band): `{ deflate_off: u32, deflate_len: u32, adler32: u32, y_start: u16, y_count: u16 }`.
+   - Concatenated pre-compressed band DEFLATE blocks: each band is independently compressed at level 9 with `Z_SYNC_FLUSH`, ending byte-aligned with `00 00 FF FF` (zero cross-band LZ77 or filter dependencies).
 
-## Dynamic Request Payload
+2. **`atlas.bin`** — magic `"BOGA"` (`0x41474F42`), version `2`:
+   - Header (32 B): `magic`, `version`, `font_count`, `total_glyphs`, `font_table_off`, `glyph_table_off`, `sprite_count`, `sprite_table_off`, `pixel_data_off`.
+   - Font table (`20` B/slot): `size`, `line_height`, `ascent`, `descent`, `space_adv_q4`, `letter_spacing_q8`, `first_glyph`, `glyph_count`.
+   - Glyph table (`16` B/glyph, sorted ascending by `codepoint: u32` for **O(log N) binary search** in Wasm): `codepoint`, `pix_off`, `w`, `h`, `bx`, `by`, `adv_q4`, `flags` (bit 0 = 8-bit alpha, else 4-bit packed).
+   - Sprite table (`16` B/sprite): `id`, `pix_off`, `w`, `h`, straight RGBA8 pixels.
 
-Passed to exported `og_render(raw, template, palette, atlas, manifest, payload, out, crc_table, hash) -> u32`:
+3. **`manifest.bin`** — magic `"BOGF"` (`0x46474F42`), version `2`:
+   - Header (32 B): `magic`, `version`, `color_mode`, `width`, `height`, `node_count`, `slot_count`, `root_count`, `band_height`, `debug_color_rgba`, `nodes_off`.
+   - Flat BFS-ordered node array (`64` B/node): guarantees `parent_index < child_index` for all descendants AND contiguous direct children `[first_child .. first_child + child_count)`. Supports `BOX` (`0`), `TEXT` (`1`), `PILL_LIST` (`2`), `IMAGE` (`3`).
+   - Layout properties: `flexDirection` (`row`/`column`), `flexWrap`, `gap_main`/`gap_cross`, `padding` (TRBL), `alignItems` (`start`/`center`/`end`/`stretch`), `justifyContent` (`start`/`center`/`end`/`space-between`), `flexGrow`, `position: absolute`, `width`/`height`/`maxWidth`/`maxHeight`, `borderWidth`, `borderRadius`, `fg_rgba`/`bg_rgba`/`border_rgba`, `opacity`, `maxLines`, explicit `\n`, ellipsis truncation (`…`), width-measured font-size stepping (`alt_font_1`/`alt_font_2`), `uppercase`, and `hideIfEmpty`.
+   - Static UTF-8 string table appended immediately after nodes for JSX/HTML string literals.
 
-- `flags: u8` (bit 0 = `debug`, draws crisp bounding-box outlines around active slots)
-- `slot_count: u8`
-- For each slot `0..slot_count`: `len: u16 LE` + UTF-8 bytes (`PILL_LIST` items separated by ASCII `0x1F`)
+## Dynamic Request Payload (`BOGP`)
 
-Zero JSON parsing, zero heap allocations, zero app-specific coordinates or colors hardcoded in Blood.
+Passed to exported `og_render(raw, template, atlas, manifest, payload, out, crc_table, hash, scratch, band_buf) -> u32`:
 
-## Runtime Invariants
+- Header (12 B): `magic = "BOGP"`, `flags` (bit 0 = `debug`), `reserved`, `slot_count: u16`, `override_count: u16`, `reserved`.
+- Slots (`slot_count` entries): `kind: u8` (`0` = text, `1` = `0x1F`-delimited list, `2` = inline RGBA image `w:u16, h:u16, pixels`, `3` = atlas sprite index `u16`), `len: u32 LE`, `data`.
+- Per-node style overrides (`override_count` × 8 B): `node_idx: u16`, `prop: u8` (`visible`, `fg_rgba`, `bg_rgba`, `border_rgba`, `opacity`, `sprite`), `val: 4 B`.
 
-- Wasm exports zero imports; all buffers are allocated once per isolate via `blood_alloc`.
-- Linear memory growth after isolate initialization is **0 B**.
-- Output is a valid 8-bit indexed PNG (color type 3, filter type 0, IEEE CRC-32 LUT, chunked Adler-32, fast LZ77 + fixed-Huffman deflate).
+## Dirty-Band PNG Encoding & Runtime Invariants
+
+- Clean bands are copied directly as pre-compressed byte-aligned DEFLATE blocks (`00 00 FF FF` sync-flush).
+- Dirty bands are filtered (`None` or `Sub`), scanned for Adler-32, and compressed with fast LZ77 (`row_stride` + `dist=3`/`dist=1` + 8K hash4) + fixed-Huffman deflate ending in `00 00 FF FF`.
+- After the final band, a 5-byte empty `BFINAL=1` stored block (`01 00 00 FF FF`) closes the zlib stream, followed by the big-endian Adler-32 combined in **O(1)** via `adler32_combine`.
+- Wasm module has **zero imports**. Linear memory growth after isolate init is **0 B**.
