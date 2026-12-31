@@ -9,35 +9,49 @@ jobs:
   ci:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6.1.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 22
           cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck
-        run: pnpm run typecheck
+      - name: Install Blood compiler and Wasm linker
+        env:
+          BLOOD_VERSION: 0.0.28
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lld
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+          wasm-ld --version
+
+      - name: Lint
+        run: pnpm run lint
 
       - name: Build TypeScript package
         run: pnpm run build:ts
 
-      - name: Run unit tests
-        run: pnpm exec vitest run packages/cf-og/test/ir-compiler.test.ts
+      - name: Typecheck
+        run: pnpm run typecheck
 
-      - name: Check & build Blood Wasm (when Blood is installed)
+      - name: Knip
+        run: pnpm run knip
+
+      - name: Check & build Blood Wasm
         run: |
-          if [ -x "$HOME/.blood/bin/blood" ]; then
-            pnpm run check
-            cd core && "$HOME/.blood/bin/blood" lint --dead
-            cd ..
-            pnpm run build:wasm
-            pnpm run test
-          else
-            echo "::notice::Blood compiler not installed; skipped Wasm build and render integration tests."
-          fi
+          pnpm run check
+          cd core && "$HOME/.blood/bin/blood" lint --dead
+          cd ..
+          pnpm run build:wasm
+
+      - name: Run publint
+        run: pnpm run publint
+
+      - name: Run unit tests
+        run: pnpm run test

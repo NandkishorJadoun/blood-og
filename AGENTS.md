@@ -13,7 +13,7 @@ packages/cf-og/       # Published npm package (`cf-og`, Vite-only public DX)
   dist/               # Built ESM JS, .d.ts, sourcemaps, and cf_og.wasm (gitignored)
   tsdown.config.ts    # Bundler config (keep `clean: false` so cf_og.wasm is preserved)
 playground/           # Private demo Cloudflare Worker (`@cf-og/playground`) using `cf` CLI
-bench/bench.mjs       # End-to-end latency, memory-growth, and PNG verification benchmark
+bench/bench.ts        # End-to-end latency, memory-growth, and PNG verification benchmark
 examples/             # Example template compiler configs
 assets/               # Sample fonts and compiled template output (template/atlas/manifest.bin)
 docs/DESIGN.md        # Binary format (`BOGT`/`BOGA`/`BOGF`/`BOGP`), Mini-Flex IR, and pipeline spec
@@ -42,4 +42,4 @@ docs/DESIGN.md        # Binary format (`BOGT`/`BOGA`/`BOGF`/`BOGP`), Mini-Flex I
 - **Keep `packages/cf-og/dist/cf_og.wasm` safe**: `tsdown.config.ts` uses `clean: false` so running `build:ts` alone never wipes the compiled Wasm binary.
 - **Cloudflare config**: `playground/` uses `cloudflare.config.ts` with the unified `cf` CLI (not `wrangler.jsonc`).
 - **Blood checks**: After editing `core/src/og.blood`, run `blood check`, `blood lint --dead`, `pnpm run build:wasm`, and `pnpm run test` / `pnpm run bench:node` to verify `0 B` Wasm memory growth.
-- **Tests**: Prefer adding focused tests under `packages/cf-og/test/` rather than expanding `bench/bench.mjs`.
+- **Tests**: Prefer adding focused tests under `packages/cf-og/test/` rather than expanding `bench/bench.ts`.

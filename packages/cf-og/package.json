@@ -1,10 +1,19 @@
 {
   "name": "cf-og",
+  "type": "module",
   "version": "0.1.0",
+  "private": false,
   "description": "Fast, standalone Open Graph PNG renderer for Cloudflare Workers with workers-og ergonomics, powered by Blood wasm32.",
   "license": "MIT",
-  "private": false,
-  "type": "module",
+  "homepage": "https://github.com/NandkishorJadoun/blood-og#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NandkishorJadoun/blood-og.git",
+    "directory": "packages/cf-og"
+  },
+  "bugs": {
+    "url": "https://github.com/NandkishorJadoun/blood-og/issues"
+  },
   "keywords": [
     "og",
     "open-graph",
@@ -16,18 +25,7 @@
     "image-response",
     "edge"
   ],
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/NandkishorJadoun/blood-og.git",
-    "directory": "packages/cf-og"
-  },
-  "homepage": "https://github.com/NandkishorJadoun/blood-og#readme",
-  "bugs": {
-    "url": "https://github.com/NandkishorJadoun/blood-og/issues"
-  },
-  "engines": {
-    "node": ">=20"
-  },
+  "sideEffects": false,
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -44,32 +42,36 @@
     "./vite/client": {
       "types": "./client.d.ts"
     },
-    "./wasm": "./dist/cf_og.wasm"
+    "./wasm": "./dist/cf_og.wasm",
+    "./package.json": "./package.json"
   },
   "files": [
-    "dist/*.js",
-    "dist/*.d.ts",
-    "dist/*.map",
-    "dist/cf_og.wasm",
-    "assets/bitter-latin-600-normal.woff",
     "assets/Bitter-OFL.txt",
-    "client.d.ts"
+    "assets/bitter-latin-600-normal.woff",
+    "client.d.ts",
+    "dist/*.d.ts",
+    "dist/*.js",
+    "dist/*.map",
+    "dist/cf_og.wasm"
   ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build:ts": "tsdown",
     "dev": "tsdown --watch",
-    "build:wasm": "cd ../../core && PATH=\"/usr/lib/llvm-19/bin:$PATH\" ~/.blood/bin/blood build cf_og --target wasm32-unknown-unknown --emit cdylib --release -o ../packages/cf-og/dist/cf_og.wasm",
+    "build:wasm": "mkdir -p dist && cd ../../core && PATH=\"/usr/lib/llvm-19/bin:$PATH\" ~/.blood/bin/blood build cf_og --target wasm32-unknown-unknown --emit cdylib --release -o ../packages/cf-og/dist/cf_og.wasm",
     "build": "pnpm run build:ts && pnpm run build:wasm",
     "typecheck": "tsc -p tsconfig.build.json --noEmit",
     "test": "vitest run",
-    "prepublishOnly": "pnpm run typecheck && pnpm run build"
+    "prepublishOnly": "pnpm run typecheck && pnpm run build && pnpm exec publint"
   },
   "optionalDependencies": {
     "@resvg/resvg-wasm": "^2.6.2"
   },
   "devDependencies": {
-    "@types/node": "^26.6.12",
-    "tsdown": "^0.23.13",
-    "typescript": "^7.1.2"
+    "@types/node": "catalog:types",
+    "tsdown": "catalog:cli",
+    "typescript": "catalog:cli"
   }
 }

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "workspaces": {
+    ".": {
+      "project": ["bench/**/*.ts"]
+    },
+    "packages/cf-og": {
+      "project": ["src/**/*.ts", "test/**/*.ts"],
+      "ignore": ["test/__snapshots__/**"]
+    },
+    "playground": {
+      "project": ["src/**/*.ts", "*.ts"]
+    }
+  }
+}

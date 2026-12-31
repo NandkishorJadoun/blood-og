@@ -15,38 +15,49 @@ See [docs/DESIGN.md](./docs/DESIGN.md) for the v2 binary format (`BOGT` / `BOGA`
 - **Sorted-codepoint Atlas v2 (`BOGA`)**: O(log N) binary search across full 1–4 byte UTF-8, build-time `fallbackFonts` (e.g. `₹` + accented Latin + smart quotes + `€`/`£`/`·`/`…`), 8-bit or 4-bit alpha, and curated RGBA SVG sprites.
 - **Dirty-band PNG encoding**: clean bands are `memcpy`'d as pre-compressed byte-aligned DEFLATE sync-flush blocks; dirty bands are LZ77 fixed-Huffman encoded on the fly; Adler-32 combines across all bands in O(1) via `adler32_combine`.
 
+## Install
+
+```sh
+pnpm add cf-og
+```
+
+`cf-og/vite` targets Cloudflare Workers projects built with Vite and [`@cloudflare/vite-plugin`](https://developers.cloudflare.com/workers/vite-plugin/) (the plugin supplies the `.bin` asset and `.wasm` module rules used by `virtual:cf-og`). `@resvg/resvg-wasm` is an optional dependency loaded only when `background` is configured.
+
 ## Usage
 
 ### Vite-first DX (`cf-og/vite`)
 
 `cf-og` is Vite-only as the public package story today (with Rspack / esbuild / other bundler adapters planned as thin layers over the shared internal helpers: `createHtmlRenderer`, `buildFontAtlas`, `prepareCfOgAssets`, and `generateVirtualModuleSource`).
 
-Configure `cfOg()` (or `cfOg({ ... })`) in `vite.config.ts` and import `{ ImageResponse }` from `"virtual:cf-og"`:
+Configure `cfOg()` (or `cfOg({ ... })`) alongside `cloudflare()` in `vite.config.ts` and import `{ ImageResponse }` from `"virtual:cf-og"`:
 
 ```js
 // vite.config.ts
-import { cfOg } from "cf-og/vite";
+import { cloudflare } from '@cloudflare/vite-plugin'
+import { cfOg } from 'cf-og/vite'
+import { defineConfig } from 'vite'
 
-export default {
+export default defineConfig({
   plugins: [
     // Zero-config: uses bundled Bitter 600 Latin WOFF under "serif".
     // Passing `fonts` replaces it completely (zero default font overhead).
     cfOg({
       fonts: {
-        sans: "./fonts/inter-regular.woff",
-        mono: "./fonts/ibm-plex-mono.woff",
+        sans: './fonts/inter-regular.woff',
+        mono: './fonts/ibm-plex-mono.woff',
       },
       // Optional: pre-rasterize & pre-deflate a static SVG background into template.bin
       // (file path, raw SVG string, or UTF-8 bytes) for the dirty-band fast path.
-      background: "./og-bg.svg",
+      background: './og-bg.svg',
     }),
+    cloudflare(),
   ],
-};
+})
 ```
 
 ```js
 // src/index.ts
-import { ImageResponse } from "virtual:cf-og";
+import { ImageResponse } from 'virtual:cf-og'
 
 export default {
   async fetch() {
@@ -55,9 +66,9 @@ export default {
          <h1 style="font-family:sans;font-size:44px;">Hello from Vite + cf-og</h1>
        </div>`,
       { width: 1200, height: 630 },
-    );
+    )
   },
-};
+}
 ```
 
 When `background` is set, `cf-og/vite` pre-rasterizes and pre-deflates the SVG into a cached `template.bin` (watching file paths for HMR invalidation) and passes it to `createHtmlRenderer`. Calls to `new ImageResponse(html, { width, height })` automatically use the pre-compressed dirty-band fast path whenever `width × height` matches the background dimensions (pass `useTemplate: false` to override).
@@ -126,11 +137,13 @@ Sample 24-bit RGB PNGs (all verified for PNG signature, IHDR, chunk CRCs, full z
 | `sub` | `8` | 91,590 B | 18,016 B | 74,862 B | 2.577 ms |
 | `none` | `4` | 87,256 B | 17,164 B | 65,174 B | 2.493 ms |
 
-## Commands
+## Monorepo development
 
 ```sh
+pnpm run ci                # Full check + build + test pipeline
 pnpm run check             # Type-check Blood code
-pnpm run build:wasm        # Compile Blood -> dist/cf_og.wasm
+pnpm run build:ts          # Build TypeScript package (cf-og)
+pnpm run build:wasm        # Compile Blood -> packages/cf-og/dist/cf_og.wasm
 pnpm run bench             # Bun (JSC) verification & benchmark
 pnpm run bench:node        # Node (V8) verification & benchmark
 pnpm run dev               # Local Workers dev server

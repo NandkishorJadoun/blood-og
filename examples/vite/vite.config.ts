@@ -1,6 +1,8 @@
+import { cloudflare } from "@cloudflare/vite-plugin";
 import { cfOg } from "cf-og/vite";
+import { defineConfig } from "vite";
 
-export default {
+export default defineConfig({
   plugins: [
     cfOg({
       fonts: {
@@ -11,5 +13,6 @@ export default {
       // Uncomment to pre-rasterize & pre-deflate a static SVG background for the <6ms fast path:
       // background: "./og-bg.svg",
     }),
+    cloudflare(),
   ],
-};
+});
