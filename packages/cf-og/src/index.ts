@@ -1,4 +1,4 @@
-import type { AtlasFontInfo, CompileHtmlRuntimeOptions, CompileHtmlRuntimeResult, RgbaImageInput, RuntimeIRMeta, SlotKind, SlotValue, VNode, VNodeChild, VNodeType } from './ir-compiler.js'
+import type { AtlasFontInfo, CompileHtmlRuntimeOptions, CompileHtmlRuntimeResult, RgbaImageInput, RuntimeIRMeta, SlotKind, SlotValue } from './ir-compiler.js'
 // cf-og v2 runtime (Cloudflare Workers, Node, Bun compatible — zero Node built-ins)
 import {
 
@@ -15,9 +15,6 @@ export type {
   RuntimeIRMeta,
   SlotKind,
   SlotValue,
-  VNode,
-  VNodeChild,
-  VNodeType,
 }
 
 export interface CompiledTemplateMeta {
@@ -76,7 +73,7 @@ export interface HtmlRenderOptions {
 
 export interface HtmlOgRenderer {
   memoryBytes: () => number
-  render: (html: string | VNode, options?: HtmlRenderOptions) => HtmlRenderResult
+  render: (html: string, options?: HtmlRenderOptions) => HtmlRenderResult
 }
 
 export interface HtmlImageResponseOptions {
@@ -232,7 +229,7 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
     memoryBytes(): number {
       return e.memory.buffer.byteLength
     },
-    render(html: string | VNode, renderOpts: HtmlRenderOptions = {}): HtmlRenderResult {
+    render(html: string, renderOpts: HtmlRenderOptions = {}): HtmlRenderResult {
       const wasCold = coldFlag
       coldFlag = false
 
@@ -355,11 +352,11 @@ function getCachedHtmlRenderer(options: HtmlImageResponseOptions): HtmlOgRendere
 }
 
 /**
- * Drop-in Response subclass for dynamic HTML/CSS or VNode/JSX Open Graph rendering:
- *   `new ImageResponse(htmlOrVNode, options)`
+ * Drop-in Response subclass for dynamic HTML/CSS Open Graph rendering:
+ *   `new ImageResponse(htmlString, options)`
  */
 export class ImageResponse extends Response {
-  constructor(html: string | VNode, options: HtmlImageResponseOptions = {}) {
+  constructor(html: string, options: HtmlImageResponseOptions = {}) {
     const renderer = options.renderer ?? getCachedHtmlRenderer(options)
     const res = renderer.render(html, {
       width: options.width,

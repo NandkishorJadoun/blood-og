@@ -3,7 +3,6 @@ import {
   compileHtmlToRuntimeIR,
   compileTreeToIR,
   MANIFEST_MAGIC,
-  normalizeVNodeToTree,
   parseBorder,
   parseColorRgba,
   parseFontFamilyList,
@@ -347,68 +346,6 @@ describe('font-family fallback lists and unbaked size warnings', () => {
     })
     expect(ir.fontSlotList[0]?.font).toBe('newsreader')
   })
-})
-
-describe('vNode / JSX object normalization', () => {
-  it('normalizes React/Satori-style VNodes, function components, fragments, and text-only divs', () => {
-    const Badge = (props: Record<string, unknown>) => ({
-      type: 'div',
-      props: {
-        style: { padding: '4px 8px', backgroundColor: 'navy', color: 'white' },
-        children: props.label as string,
-      },
-    })
-
-    const tree = normalizeVNodeToTree({
-      type: 'div',
-      props: {
-        style: {
-          display: 'flex',
-          flexDirection: 'column',
-          width: 600,
-          height: 300,
-        },
-        children: [
-          {
-            type: Badge,
-            props: { label: 'NEW' },
-          },
-          false,
-          null,
-          {
-            type: Symbol.for('react.fragment'),
-            props: {
-              children: [
-                {
-                  type: 'h1',
-                  props: {
-                    style: { fontSize: 44 },
-                    children: ['Hello', ' ', 2026],
-                  },
-                },
-                { type: 'br' },
-              ],
-            },
-          },
-          {
-            type: 'p',
-            props: {
-              style: { WebkitLineClamp: 2 },
-              children: 'Subtitle',
-            },
-          },
-        ],
-      },
-    })
-
-    expect(tree.type).toBe('box')
-    expect(tree.children).toHaveLength(4)
-    expect((tree.children[0] as { type: string }).type).toBe('text')
-    expect((tree.children[1] as { type: string, children: string[] }).type).toBe('text')
-    expect((tree.children[1] as { children: string[] }).children).toEqual(['Hello', ' ', '2026'])
-    expect(tree.children[2]).toBe('\n')
-    expect((tree.children[3] as { props: { style?: { WebkitLineClamp?: number } } }).props.style?.WebkitLineClamp).toBe(2)
-  })
 
   it('resolves <img src="sprite:<name>" /> without custom data-sprite attribute', () => {
     const res = compileHtmlToRuntimeIR(
@@ -422,48 +359,6 @@ describe('vNode / JSX object normalization', () => {
       },
     )
     expect(res.manifest[32 + 64 + 51]).toBe(3)
-  })
-
-  it('compiles VNode input directly via compileHtmlToRuntimeIR', () => {
-    const res = compileHtmlToRuntimeIR(
-      {
-        type: 'div',
-        props: {
-          style: {
-            display: 'flex',
-            width: 400,
-            height: 200,
-            backgroundColor: '#0f172a',
-          },
-          children: {
-            type: 'h1',
-            props: {
-              style: { fontFamily: 'newsreader', fontSize: 44, color: 'white' },
-              children: 'From VNode',
-            },
-          },
-        },
-      },
-      {
-        meta: {
-          width: 400,
-          height: 200,
-          fonts: [
-            {
-              font: 'newsreader',
-              size: 44,
-              weight: 600,
-              lineHeight: 48,
-            },
-          ],
-        },
-      },
-    )
-
-    expect(res.nodeCount).toBe(2)
-    expect(res.width).toBe(400)
-    expect(res.height).toBe(200)
-    expect(res.warnings).toEqual([])
   })
 })
 

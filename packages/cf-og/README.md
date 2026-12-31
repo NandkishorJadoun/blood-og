@@ -115,7 +115,6 @@ The runtime compiler (`compileHtmlToRuntimeIR`) supports a focused, fast subset 
 ### Tags & Attributes
 - Standard HTML tags only: `<div>`, `<span>`, `<p>`, `<h1>`–`<h3>`, `<text>`, `<br>`, `<img src="sprite:<name>" />`
 - No custom `data-*` attributes required — use standard CSS (`-webkit-line-clamp`, `text-overflow: ellipsis`, `text-transform: uppercase`, flex-wrap `<div>` + `<span>` pills)
-- Also accepts plain VNode / JSX objects (`{ type, props: { style, children } }`) in `new ImageResponse(el, opts)`
 
 ### Current Limitations
 - No directional borders (`border-top`/`bottom`/`left`/`right`) or `hsl()`/`hsla()` yet

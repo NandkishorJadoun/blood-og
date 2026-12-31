@@ -156,16 +156,6 @@ export interface ElementNode {
   children: Array<ElementNode | string>
 }
 
-export type VNodeType = string | symbol | ((props: Record<string, unknown>) => VNodeChild)
-
-export type VNodeChild = VNode | string | number | boolean | null | undefined | VNodeChild[]
-
-export interface VNode {
-  type: VNodeType
-  props?: Record<string, unknown> | null
-  children?: VNodeChild | VNodeChild[]
-}
-
 type ChildInput = ElementNode | string | null | undefined | false
 
 export interface RgbaImageInput {
@@ -1000,79 +990,6 @@ function promoteTextBoxes(node: ElementNode | string): ElementNode | string {
     node.type = 'text'
   }
   return node
-}
-
-function normalizeVNodeChildren(input: VNodeChild): Array<ElementNode | string> {
-  if (input == null || typeof input === 'boolean')
-    return []
-  if (typeof input === 'string') {
-    return input.length > 0
-      ? [input]
-      : []
-  }
-  if (typeof input === 'number') {
-    return Number.isFinite(input)
-      ? [
-          String(input),
-        ]
-      : []
-  }
-  if (Array.isArray(input)) {
-    const out: Array<ElementNode | string> = []
-    for (const item of input) {
-      out.push(...normalizeVNodeChildren(item))
-    }
-    return out
-  }
-  const vnode = input as VNode
-  const rawProps = (vnode.props ?? {}) as Record<string, unknown>
-  const hasPropChildren = 'children' in rawProps && rawProps.children !== undefined
-  const rawChildren = hasPropChildren ? rawProps.children as VNodeChild : vnode.children
-
-  if (typeof vnode.type === 'function') {
-    const fnProps = hasPropChildren
-      ? rawProps
-      : vnode.children !== undefined
-        ? { ...rawProps, children: vnode.children }
-        : rawProps
-    return normalizeVNodeChildren(vnode.type(fnProps))
-  }
-
-  if (typeof vnode.type === 'symbol') {
-    return normalizeVNodeChildren(rawChildren)
-  }
-
-  const tag = String(vnode.type).toLowerCase()
-  if (tag === 'fragment') {
-    return normalizeVNodeChildren(rawChildren)
-  }
-  if (tag === 'br') {
-    return ['\n']
-  }
-
-  const props: ElementProps = {}
-  for (const [k, v] of Object.entries(rawProps)) {
-    if (k === 'children' || k === 'key' || k === 'ref')
-      continue
-    applyDataProp(props, k, v)
-  }
-  const children = normalizeVNodeChildren(rawChildren)
-  const node: ElementNode = {
-    type: mapTagToNodeType(tag, props),
-    props,
-    children,
-  }
-  return [node]
-}
-
-export function normalizeVNodeToTree(input: VNodeChild): ElementNode {
-  const nodes = normalizeVNodeChildren(input).map(promoteTextBoxes)
-  const first = nodes[0]
-  if (nodes.length === 1 && first && typeof first === 'object')
-    return first
-  if (nodes.length === 1 && typeof first === 'string')
-    return h('text', {}, first)
-  return h('box', {}, ...nodes)
 }
 
 const GENERIC_FONT_FAMILIES = new Set([
@@ -2001,11 +1918,11 @@ export function compileTreeToIR({
 }
 
 /**
- * Compile an arbitrary per-request HTML/CSS string or VNode/JSX object directly into `BOGF` v2 IR + `BOGP` payload.
+ * Compile an arbitrary per-request HTML/CSS string directly into `BOGF` v2 IR + `BOGP` payload.
  * Runs in ~0.1–0.3 ms with zero Resvg / Yoga / Node built-in dependencies.
  */
 export function compileHtmlToRuntimeIR(
-  input: string | VNode,
+  html: string,
   {
     meta,
     width = meta?.width ?? 1200,
@@ -2018,9 +1935,7 @@ export function compileHtmlToRuntimeIR(
     onWarning,
   }: CompileHtmlRuntimeOptions = {},
 ): CompileHtmlRuntimeResult {
-  const tree = typeof input === 'string'
-    ? parseTemplateHtml(input).tree
-    : normalizeVNodeToTree(input)
+  const { tree } = parseTemplateHtml(html)
   const spriteIndexByName = new Map<string, number>(Object.entries(meta?.sprites ?? {}))
   const inlineValues: Record<string, SlotValue> = { ...values }
 

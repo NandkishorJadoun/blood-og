@@ -18,7 +18,4 @@ export { RgbaImageInput }
 export { RuntimeIRMeta }
 export { SlotKind }
 export { SlotValue }
-export { VNode }
-export { VNodeChild }
-export { VNodeType }
 // #endregion
