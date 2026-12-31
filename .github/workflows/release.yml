@@ -12,6 +12,8 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      BLOOD_VERSION: 0.0.28
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -27,13 +29,20 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Cache Blood compiler
+        id: blood-cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.blood
+          key: ${{ runner.os }}-blood-${{ env.BLOOD_VERSION }}
+
       - name: Install Blood compiler and Wasm linker
-        env:
-          BLOOD_VERSION: 0.0.28
         run: |
           sudo apt-get update
           sudo apt-get install -y lld
-          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          if [ "${{ steps.blood-cache.outputs.cache-hit }}" != "true" ]; then
+            curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          fi
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" --version
           wasm-ld --version
