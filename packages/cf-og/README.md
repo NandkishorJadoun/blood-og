@@ -4,7 +4,7 @@ A standalone Open Graph PNG renderer with [`workers-og`](https://github.com/kvna
 
 Designed for Cloudflare Workers' Free-plan **10 ms CPU time limit** (**`3 ms` warm median CPU** in production Observability with **0% `exceededCpu`**, **`~2.2 ms` warm median** on Node V8, **0 B** Wasm linear-memory growth after init, zero Wasm imports).
 
-See [docs/DESIGN.md](https://github.com/NandkishorJadoun/blood-og/blob/main/docs/DESIGN.md) for the v2 binary format (`BOGT` / `BOGA` / `BOGF` / `BOGP`), Mini-Flex IR specification, and dirty-band DEFLATE sync-flush pipeline.
+See [docs/DESIGN.md](https://github.com/NandkishorJadoun/cf-og/blob/main/docs/DESIGN.md) for the v2 binary format (`BOGT` / `BOGA` / `BOGF` / `BOGP`), Mini-Flex IR specification, and dirty-band DEFLATE sync-flush pipeline.
 
 ## Install
 
@@ -62,7 +62,7 @@ export default {
 }
 ```
 
-Add `/// <reference types="cf-og/vite/client" />` to your `env.d.ts` for `virtual:cf-og` TypeScript types. See [examples/vite](https://github.com/NandkishorJadoun/blood-og/tree/main/examples/vite) for a complete starter template and the [playground](https://github.com/NandkishorJadoun/blood-og/tree/main/playground) for a full Cloudflare Worker setup.
+Add `/// <reference types="cf-og/vite/client" />` to your `env.d.ts` for `virtual:cf-og` TypeScript types. See [examples/vite](https://github.com/NandkishorJadoun/cf-og/tree/main/examples/vite) for a complete starter template and the [playground](https://github.com/NandkishorJadoun/cf-og/tree/main/playground) for a full Cloudflare Worker setup.
 
 ### What `virtual:cf-og` exports
 

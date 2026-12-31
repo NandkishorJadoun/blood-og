@@ -5,14 +5,14 @@
   "private": false,
   "description": "Fast, standalone Open Graph PNG renderer for Cloudflare Workers with workers-og ergonomics, powered by Blood wasm32.",
   "license": "MIT",
-  "homepage": "https://github.com/NandkishorJadoun/blood-og#readme",
+  "homepage": "https://github.com/NandkishorJadoun/cf-og#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/NandkishorJadoun/blood-og.git",
+    "url": "git+https://github.com/NandkishorJadoun/cf-og.git",
     "directory": "packages/cf-og"
   },
   "bugs": {
-    "url": "https://github.com/NandkishorJadoun/blood-og/issues"
+    "url": "https://github.com/NandkishorJadoun/cf-og/issues"
   },
   "keywords": [
     "og",
