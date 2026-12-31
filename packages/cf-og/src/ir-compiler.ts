@@ -1614,16 +1614,12 @@ export function compileTreeToIR({
       }
     }
     else if (kind === NODE_IMAGE) {
-      const srcSprite = typeof props.src === 'string' && props.src.startsWith('sprite:')
-        ? props.src.slice(7)
-        : null
-      const spriteName = props.sprite ?? srcSprite
       const slotName = props.slot ?? props.name
-      if (slotName && !(isRuntime && inlineValues && inlineValues[slotName] === undefined && spriteName)) {
+      if (slotName && !(isRuntime && inlineValues && inlineValues[slotName] === undefined && props.sprite)) {
         slotIdx = ensureSlot(slotName, 'image')
       }
-      if (spriteName != null && spriteIndexByName.has(spriteName)) {
-        spriteIdx = spriteIndexByName.get(spriteName)!
+      if (props.sprite != null && spriteIndexByName.has(props.sprite)) {
+        spriteIdx = spriteIndexByName.get(props.sprite)!
       }
     }
 

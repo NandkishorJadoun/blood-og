@@ -35,13 +35,11 @@ function buildCommunityCardHtml(sp: URLSearchParams): string {
     .join('')
   const statLabel = sp.get('stat') ?? '820K members'
   const host = sp.get('host') ?? 'indiansubreddits.com'
-  const badge = sp.get('badge') ?? 'verified'
   const accent = sp.get('accent') ?? THEME.accentText
 
   return `
 <div style="display:flex;position:relative;width:1200px;height:630px;flex-direction:column;">
   <div style="display:flex;position:absolute;left:650px;top:90px;width:442px;height:36px;flex-direction:row;justify-content:flex-end;align-items:center;gap:10px;">
-    <img src="sprite:${badge}" style="width:24px;height:24px;border-radius:12px;" />
     <div style="display:flex;flex-direction:row;align-items:center;height:32px;padding:0 14px;background-color:${THEME.accentSoft};border-radius:6px;">
       <span style="font-family:mono;font-size:15px;color:${accent};text-transform:uppercase;-webkit-line-clamp:1;">${eyebrow}</span>
     </div>
@@ -79,7 +77,6 @@ function buildDynamicHtml(tpl: string, sp: URLSearchParams): string {
           <p style="font-family:jakarta;font-size:25px;color:#cbd5e1;-webkit-line-clamp:3;">${subtitle}</p>
         </div>
         <div style="display:flex;flex-direction:column;width:300px;padding:28px;gap:14px;background-color:#0f172a99;border:1px solid #60a5fa66;border-radius:16px;">
-          <img src="sprite:spark" style="width:24px;height:24px;" />
           <span style="font-family:mono;font-size:16px;color:#7dd3fc;">Workers Free</span>
           <span style="font-family:newsreader;font-size:44px;color:#ffffff;">~3 ms</span>
           <span style="font-family:jakarta;font-size:25px;color:#94a3b8;">0 B growth · ₹0</span>
@@ -92,7 +89,6 @@ function buildDynamicHtml(tpl: string, sp: URLSearchParams): string {
     return `
       <div style="display:flex;flex-direction:column;justify-content:space-between;width:100%;height:100%;padding:48px;background:linear-gradient(180deg, #fffdf9, #f5e6dc);">
         <div style="display:flex;flex-direction:row;align-items:center;gap:12px;">
-          <img src="sprite:verified" style="width:24px;height:24px;border-radius:12px;" />
           <span style="font-family:mono;font-size:16px;color:#a93511;text-transform:uppercase;">${badge}</span>
         </div>
         <h1 style="font-family:newsreader;font-size:44px;color:#181615;-webkit-line-clamp:2;">${title}</h1>
@@ -111,7 +107,6 @@ function buildDynamicHtml(tpl: string, sp: URLSearchParams): string {
         <div style="display:flex;padding:8px 16px;background-color:#a5b4fc2b;border:1px solid #a5b4fc66;border-radius:99px;">
           <span style="font-family:mono;font-size:15px;color:#c7d2fe;text-transform:uppercase;">${badge}</span>
         </div>
-        <img src="sprite:spark" style="width:24px;height:24px;" />
       </div>
       <div style="display:flex;flex-direction:column;gap:20px;width:100%;">
         <h1 style="font-family:newsreader;font-size:60px;color:#f9fafb;width:100%;-webkit-line-clamp:2;text-overflow:ellipsis;">${title}</h1>

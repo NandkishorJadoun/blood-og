@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  compileHtmlToRuntimeIR,
   compileTreeToIR,
   MANIFEST_MAGIC,
   parseBorder,
@@ -345,20 +344,6 @@ describe('font-family fallback lists and unbaked size warnings', () => {
       fontNames: ['jakarta', 'newsreader'],
     })
     expect(ir.fontSlotList[0]?.font).toBe('newsreader')
-  })
-
-  it('resolves <img src="sprite:<name>" /> without custom data-sprite attribute', () => {
-    const res = compileHtmlToRuntimeIR(
-      '<div style="display:flex;width:100px;height:100px;"><img src="sprite:verified" style="width:24px;height:24px;" /></div>',
-      {
-        meta: {
-          width: 100,
-          height: 100,
-          sprites: { verified: 3 },
-        },
-      },
-    )
-    expect(res.manifest[32 + 64 + 51]).toBe(3)
   })
 })
 

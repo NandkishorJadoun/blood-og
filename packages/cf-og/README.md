@@ -113,8 +113,8 @@ The runtime compiler (`compileHtmlToRuntimeIR`) supports a focused, fast subset 
 - `text-align` (`left`, `center`, `right`), `text-transform` (`none`, `uppercase`), `text-overflow: ellipsis`, `-webkit-line-clamp`
 
 ### Tags & Attributes
-- Standard HTML tags only: `<div>`, `<span>`, `<p>`, `<h1>`–`<h3>`, `<text>`, `<br>`, `<img src="sprite:<name>" />`
-- No custom `data-*` attributes required — use standard CSS (`-webkit-line-clamp`, `text-overflow: ellipsis`, `text-transform: uppercase`, flex-wrap `<div>` + `<span>` pills)
+- Standard HTML tags only: `<div>`, `<span>`, `<p>`, `<h1>`–`<h3>`, `<text>`, `<br>`, `<img>`
+- No custom `data-*` attributes — use standard CSS (`-webkit-line-clamp`, `text-overflow: ellipsis`, `text-transform: uppercase`, flex-wrap `<div>` + `<span>` pills)
 
 ### Current Limitations
 - No directional borders (`border-top`/`bottom`/`left`/`right`) or `hsl()`/`hsla()` yet
