@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit && pnpm --filter cf-og run typecheck",
     "test": "vitest run",
     "test:watch": "vitest",
-    "ci": "pnpm run check && pnpm run typecheck && pnpm run build && pnpm run test",
+    "ci": "pnpm run check && pnpm run build:ts && pnpm run typecheck && pnpm run build:wasm && pnpm run test",
     "check": "cd core && ~/.blood/bin/blood check",
     "bench": "bun bench/bench.mjs",
     "bench:node": "node bench/bench.mjs",
