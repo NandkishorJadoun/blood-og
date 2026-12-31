@@ -8,6 +8,8 @@ on:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    env:
+      BLOOD_VERSION: 0.0.28
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -20,13 +22,37 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Cache ESLint
+        uses: actions/cache@v6.1.0
+        with:
+          path: .eslintcache
+          key: ${{ runner.os }}-eslint-${{ hashFiles('eslint.config.ts', 'package.json', 'pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-eslint-${{ hashFiles('eslint.config.ts', 'package.json', 'pnpm-lock.yaml') }}-
+
+      - name: Cache Blood Wasm
+        id: wasm-cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: packages/cf-og/dist/cf_og.wasm
+          key: ${{ runner.os }}-cf-og-wasm-${{ env.BLOOD_VERSION }}-${{ hashFiles('core/**') }}
+
+      - name: Cache Blood compiler
+        if: steps.wasm-cache.outputs.cache-hit != 'true'
+        id: blood-cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.blood
+          key: ${{ runner.os }}-blood-${{ env.BLOOD_VERSION }}
+
       - name: Install Blood compiler and Wasm linker
-        env:
-          BLOOD_VERSION: 0.0.28
+        if: steps.wasm-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y lld
-          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          if [ "${{ steps.blood-cache.outputs.cache-hit }}" != "true" ]; then
+            curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$BLOOD_VERSION"
+          fi
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" --version
           wasm-ld --version
@@ -44,6 +70,7 @@ jobs:
         run: pnpm run knip
 
       - name: Check & build Blood Wasm
+        if: steps.wasm-cache.outputs.cache-hit != 'true'
         run: |
           pnpm run check
           cd core && "$HOME/.blood/bin/blood" lint --dead
