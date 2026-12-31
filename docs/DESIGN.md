@@ -8,7 +8,7 @@ The v2 architecture uses a **Static/Dynamic Split + Mini-Flex Binary IR + Dirty-
 
 ## Architecture
 
-`cf-og` leads with **dynamic per-request HTML/CSS rendering** (`new ImageResponse(html, options)`) while keeping **pre-compiled static templates (`template.bin`)** as an optional fast path for complex backgrounds that would otherwise exceed Cloudflare Workers' Free-plan 10 ms CPU limit.
+`cf-og` uses **dynamic per-request HTML/CSS rendering** (`new ImageResponse(html, options)`) as its single authoring model. An optional `background` SVG in `cfOg({ fonts, background })` pre-rasterizes static chrome into `template.bin` for the dirty-band DEFLATE fast path without changing the request-time call site.
 
 ## Explicit Non-Goals (Out of Scope)
 
@@ -21,20 +21,20 @@ The v2 architecture uses a **Static/Dynamic Split + Mini-Flex Binary IR + Dirty-
 ## Package Exports
 
 - **`cf-og`** (runtime, zero Node dependencies, Workers/Node/Bun compatible):
-  - `new ImageResponse(html, options?)` — primary `workers-og`-style API. Extends Web `Response`, defaults to `content-type: image/png` and immutable `cache-control` (disabled when `debug: true`).
-  - `createHtmlRenderer(config)` — allocates all Wasm linear-memory buffers once per isolate for dynamic HTML/CSS rendering (with optional `template.bin` background reuse via `useTemplate: true`).
-  - `new ImageResponse(compiledTemplate, values, options?)` / `createRenderer(compiledTemplate, options?)` — optional compiled-template fast path for static SVG chrome + dirty-band DEFLATE.
-- **`cf-og/build`** (build-time, Node/Bun):
+  - `new ImageResponse(html, options?)` — single `workers-og`-style API. Extends Web `Response`, defaults to `content-type: image/png` and immutable `cache-control` (disabled when `debug: true`).
+  - `createHtmlRenderer(config)` — allocates all Wasm linear-memory buffers once per isolate for dynamic HTML/CSS rendering (with optional `template.bin` background reuse when dimensions match `meta.width × meta.height`, overridable via `useTemplate: false`).
+- **`cf-og/build`** (build-time, Node/Bun, bundler-agnostic internal helpers):
   - `buildFontAtlas(spec)` — builds a standalone reusable `atlas.bin` + `meta` for dynamic HTML/CSS mode (no `template.bin` required).
-  - `compileTemplate(spec)` — optional fast-path compiler for pre-baked `template.bin` (static chrome) + `atlas.bin` + `manifest.bin`. Accepts `templateHtml` (inline HTML+CSS+`<svg>`) or declarative `tree`, plus `templateSvg`, `fonts`, `fallbackFonts`, `fontSlots`, `sprites`, `codepoints`, `bandHeight`, `filterMode` (`"none" | "sub"`), and `alphaBits` (`8 | 4`).
+  - `buildBackgroundTemplate(spec)` — pre-rasterizes and pre-deflates a static SVG background into a dirty-band `template.bin` (`"BOGT"` v2) for `createHtmlRenderer({ template })`.
   - `loadGoogleFont({ family, weight, text?, cacheDir? })` — disk-cached Google Fonts fetcher using legacy `User-Agent` to obtain `.ttf`/`.woff`.
   - `woffToSfnt`, `parseSfntMetrics`, `DEFAULT_CODEPOINTS`.
-- **`cf-og` CLI** (`packages/cf-og/bin/cf-og.mjs`):
-  - `cf-og compile <config.mjs> --out <dir>`
+- **`cf-og/vite`** (public Vite plugin; zero runtime dependency on `vite`):
+  - `cfOg(options)` — builds & content-hash caches `atlas.bin` (and optional `template.bin` from `background`), watches local font/background files for HMR, and exposes `virtual:cf-og` (`ImageResponse`, `renderer`, `wasm`, `atlas`, `meta`, and optional `template`).
+  - Bundler-agnostic helpers (`prepareCfOgAssets`, `generateVirtualModuleSource`) shared so Rspack / esbuild adapters can be added as thin wrappers.
 
 ## Binary Asset Format (v2, all little-endian)
 
-A compiled template produces three flat binary assets plus `meta.json` and generated ES/TypeScript wrappers (`index.js`, `index.d.ts`):
+A compiled template produces three flat binary assets plus `meta.json`:
 
 1. **`template.bin`** — magic `"BOGT"` (`0x54474F42`), version `2`:
    - Header (32 B): `magic`, `version`, `color_mode` (`0` = 24-bit RGB), `width`, `height`, `band_height` (default `16`), `band_count`, `raw_pixels_off`, `band_table_off`, `deflate_data_off`, `filter_mode` (`0` = None, `1` = Sub).

@@ -887,27 +887,100 @@ export async function compileTemplate(spec: TemplateSpec): Promise<CompiledAsset
       fs.writeFileSync(path.join(outDir, "atlas.bin"), atlas);
       fs.writeFileSync(path.join(outDir, "manifest.bin"), manifest);
       fs.writeFileSync(path.join(outDir, "meta.json"), JSON.stringify(meta, null, 2));
-
-      const slotTypeLines = slotNames.map((name, i) => {
-        const k = slotKinds[i];
-        if (k === "list") return `  ${JSON.stringify(name)}?: string[] | string | null;`;
-        if (k === "image") {
-          return `  ${JSON.stringify(name)}?: string | { width: number; height: number; data: Uint8Array } | null;`;
-        }
-        return `  ${JSON.stringify(name)}?: string | null;`;
-      });
-      const nodeNamesUnion =
-        Object.keys(nodeIndexByName).map((n) => JSON.stringify(n)).join(" | ") || "string";
-
-      fs.writeFileSync(
-        path.join(outDir, "index.js"),
-        `import template from "./template.bin";\nimport atlas from "./atlas.bin";\nimport manifest from "./manifest.bin";\nimport meta from "./meta.json";\n\nexport function bindWasm(wasm) {\n  return { wasm, template, atlas, manifest, meta };\n}\n`,
-      );
-      fs.writeFileSync(
-        path.join(outDir, "index.d.ts"),
-        `import type { CompiledTemplate, NodeStyleOverride } from "cf-og";\nexport interface CardValues {\n${slotTypeLines.join("\n")}\n}\nexport type CardNodeName = ${nodeNamesUnion};\nexport type CardStyles = Partial<Record<CardNodeName, NodeStyleOverride>>;\nexport function bindWasm(wasm: WebAssembly.Module): CompiledTemplate;\n`,
-      );
     },
+  };
+}
+
+export interface BackgroundTemplateResult {
+  template: Uint8Array;
+  width: number;
+  height: number;
+  bandHeight: number;
+  bandCount: number;
+  filterMode: "none" | "sub";
+  templateDeflateBytes: number;
+}
+
+/**
+ * Pre-rasterize and pre-deflate a static SVG background into a dirty-band
+ * `template.bin` ("BOGT" v2) for use with `createHtmlRenderer({ template })`.
+ */
+export async function buildBackgroundTemplate(spec: {
+  svg: string;
+  width?: number;
+  height?: number;
+  bandHeight?: number;
+  filterMode?: "none" | "sub";
+  backgroundColor?: string;
+  fonts?: Record<string, Uint8Array | ArrayBuffer>;
+  fallbackFonts?: Array<Uint8Array | ArrayBuffer>;
+}): Promise<BackgroundTemplateResult> {
+  const Resvg = await ensureResvg();
+  const {
+    svg,
+    width = 1200,
+    height = 630,
+    bandHeight = 16,
+    filterMode = "none",
+    backgroundColor = "#ffffff",
+  } = spec;
+
+  const fontBuffers: Buffer[] = [];
+  for (const data of Object.values(spec.fonts ?? {})) {
+    fontBuffers.push(woffToSfnt(data));
+  }
+  for (const fb of spec.fallbackFonts ?? []) {
+    fontBuffers.push(woffToSfnt(fb));
+  }
+
+  const rendered = new Resvg(svg, {
+    font: { fontBuffers, loadSystemFonts: false },
+    fitTo: { mode: "width", value: width },
+  }).render();
+
+  let pixels = rendered.pixels;
+  if (rendered.width !== width || rendered.height !== height) {
+    const bgRgba = parseColorRgba(backgroundColor);
+    const bgr = bgRgba & 0xff;
+    const bgg = (bgRgba >>> 8) & 0xff;
+    const bgb = (bgRgba >>> 16) & 0xff;
+    const bga = (bgRgba >>> 24) & 0xff;
+    const canvas = new Uint8Array(width * height * 4);
+    for (let i = 0; i < width * height; i++) {
+      const o = i * 4;
+      canvas[o] = bgr;
+      canvas[o + 1] = bgg;
+      canvas[o + 2] = bgb;
+      canvas[o + 3] = bga;
+    }
+    const copyW = Math.min(width, rendered.width);
+    const copyH = Math.min(height, rendered.height);
+    for (let y = 0; y < copyH; y++) {
+      const srcOff = y * rendered.width * 4;
+      const dstOff = y * width * 4;
+      canvas.set(rendered.pixels.subarray(srcOff, srcOff + copyW * 4), dstOff);
+    }
+    pixels = canvas;
+  }
+
+  const fMode = filterMode === "sub" ? 1 : 0;
+  const { template, bandCount, deflateBytes } = buildTemplateBin(
+    pixels,
+    width,
+    height,
+    bandHeight,
+    fMode,
+    parseColorRgba(backgroundColor),
+  );
+
+  return {
+    template,
+    width,
+    height,
+    bandHeight,
+    bandCount,
+    filterMode: fMode === 1 ? "sub" : "none",
+    templateDeflateBytes: deflateBytes,
   };
 }
 

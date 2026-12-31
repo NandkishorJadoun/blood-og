@@ -6,9 +6,9 @@ Guidelines for coding agents working in the `cf-og` monorepo.
 
 ```text
 core/                 # Blood wasm32 rendering engine (package.blood, src/og.blood)
-packages/cf-og/       # Published npm package (`cf-og`)
-  bin/cf-og.mjs       # CLI (`cf-og compile <config.mjs> [--out <dir>]`)
-  src/                # TypeScript source (index.ts, build.ts, ir-compiler.ts)
+packages/cf-og/       # Published npm package (`cf-og`, Vite-only public DX)
+  src/                # TypeScript source (index.ts, build.ts, ir-compiler.ts, vite.ts)
+  client.d.ts         # Type declarations for `virtual:cf-og`
   test/               # Vitest unit & integration tests
   dist/               # Built ESM JS, .d.ts, sourcemaps, and cf_og.wasm (gitignored)
   tsdown.config.ts    # Bundler config (keep `clean: false` so cf_og.wasm is preserved)
@@ -35,6 +35,8 @@ docs/DESIGN.md        # Binary format (`BOGT`/`BOGA`/`BOGF`/`BOGP`), Mini-Flex I
 
 ## Architecture & Conventions
 
+- **Dynamic HTML is the only authoring model**: `cf-og/vite` exposes `cfOg({ fonts, background })` and `virtual:cf-og` (`ImageResponse`, `renderer`, `wasm`, `atlas`, `meta`, and optional `template`). `background` is purely an optional pre-rasterized SVG dirty-band fast path — do not re-introduce slot-based `config` / `template` / `compiled` / `templateRenderer` APIs.
+- **Bundler-agnostic internals**: Keep `createHtmlRenderer`, `buildFontAtlas`, `buildBackgroundTemplate`, `prepareCfOgAssets`, and `generateVirtualModuleSource` bundler-agnostic so Rspack / esbuild adapters can be added as thin wrappers.
 - **Runtime stays zero-dependency**: `packages/cf-og/src/index.ts` and `ir-compiler.ts` must not import Node built-ins or external packages so `cf-og` runs directly on Cloudflare Workers, Node, and Bun.
 - **Build-only deps stay optional**: `@resvg/resvg-wasm` is in `optionalDependencies` and lazy-loaded inside `ensureResvg()` in `packages/cf-og/src/build.ts`.
 - **Keep `packages/cf-og/dist/cf_og.wasm` safe**: `tsdown.config.ts` uses `clean: false` so running `build:ts` alone never wipes the compiled Wasm binary.

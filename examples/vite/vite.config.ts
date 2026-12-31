@@ -8,8 +8,8 @@ export default {
         jakarta: "../../assets/fonts/plus-jakarta-sans-latin-400-normal.woff",
         mono: "../../assets/fonts/ibm-plex-mono-latin-500-normal.woff",
       },
-      // Uncomment to also export `compiled` & `templateRenderer` for the <6ms fast path:
-      // config: "./og.config.mjs",
+      // Uncomment to pre-rasterize & pre-deflate a static SVG background for the <6ms fast path:
+      // background: "./og-bg.svg",
     }),
   ],
 };
