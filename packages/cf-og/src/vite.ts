@@ -83,7 +83,10 @@ export interface VitePluginLike {
   configResolved?: (config: { root: string }) => void;
   buildStart?: () => Promise<void> | void;
   resolveId?: (id: string) => string | null | undefined;
-  load?: (id: string) => Promise<string | null | undefined> | string | null | undefined;
+  load?: (
+    this: { resolve?: (source: string) => Promise<{ id: string } | null> },
+    id: string,
+  ) => Promise<string | null | undefined> | string | null | undefined;
   handleHotUpdate?: (ctx: ViteHotUpdateContext) => Promise<unknown[] | void> | unknown[] | void;
 }
 
@@ -476,7 +479,14 @@ export function cfOg(options: CfOgPluginOptions): VitePluginLike {
     async load(id) {
       if (id !== resolvedVirtualId) return null;
       const prepared = await ensureAssets();
-      return generateVirtualModuleSource(prepared, wasmModule);
+      let effectiveWasmModule = wasmModule;
+      if (!effectiveWasmModule.endsWith(".wasm") && typeof this?.resolve === "function") {
+        const resolved = await this.resolve(wasmModule);
+        if (resolved?.id && resolved.id.endsWith(".wasm")) {
+          effectiveWasmModule = toPosixPath(resolved.id);
+        }
+      }
+      return generateVirtualModuleSource(prepared, effectiveWasmModule);
     },
     async handleHotUpdate(ctx) {
       const changed = path.resolve(ctx.file);

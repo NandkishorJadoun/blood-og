@@ -73,9 +73,19 @@ describe("cf-og/vite", () => {
     expect(code).not.toContain("export const templateRenderer");
 
     // Verify plugin load() emits valid virtual module source
-    const loaded = await plugin.load?.("\0virtual:cf-og");
+    const loaded = await plugin.load?.call({}, "\0virtual:cf-og");
     expect(loaded).toContain('import wasm from "cf-og/wasm";');
     expect(loaded).toContain("export const meta =");
+
+    // Verify plugin load() rewrites non-.wasm specifiers when bundler resolves them to a .wasm file
+    const loadedResolved = await plugin.load?.call(
+      {
+        resolve: async (src: string) =>
+          src === "cf-og/wasm" ? { id: "/abs/path/to/cf_og.wasm" } : null,
+      },
+      "\0virtual:cf-og",
+    );
+    expect(loadedResolved).toContain('import wasm from "/abs/path/to/cf_og.wasm";');
   });
 
   it("supports custom virtualModuleId, wasmModule, and template-mode exports", async () => {
@@ -100,7 +110,7 @@ describe("cf-og/vite", () => {
     expect(plugin.resolveId?.("virtual:cf-og")).toBeNull();
     expect(plugin.resolveId?.("virtual:my-og")).toBe("\0virtual:my-og");
 
-    const code = await plugin.load?.("\0virtual:my-og");
+    const code = await plugin.load?.call({}, "\0virtual:my-og");
     expect(code).toContain('import wasm from "./custom/cf_og.wasm";');
     expect(code).toContain("export { wasm, template, atlas, manifest };");
     expect(code).toContain("export const compiled = { wasm, template, atlas, manifest, meta };");

@@ -1,15 +1,4 @@
-import wasm from "cf-og/wasm";
-import { bindWasm } from "../../assets/out/index.js";
-import { ImageResponse, createHtmlRenderer } from "cf-og";
-
-const compiled = bindWasm(wasm);
-const htmlRenderer = createHtmlRenderer({
-  wasm,
-  atlas: compiled.atlas,
-  meta: compiled.meta,
-  maxWidth: 1200,
-  maxHeight: 630,
-});
+import { ImageResponse, compiled, templateRenderer } from "virtual:cf-og";
 
 function buildDynamicHtml(tpl, sp) {
   const title = sp.get("title") ?? "Dynamic HTML inside 10 ms CPU";
@@ -87,7 +76,6 @@ export default {
       const height = Number(sp.get("h") ?? (tpl === "compact" ? 420 : 630));
 
       return new ImageResponse(customHtml, {
-        renderer: htmlRenderer,
         width,
         height,
         debug: sp.get("debug") === "1",
@@ -123,6 +111,7 @@ export default {
         badge: sp.get("badge") ?? "verified",
       },
       {
+        renderer: templateRenderer,
         debug: sp.get("debug") === "1",
         styles,
         timingHeaders: true,

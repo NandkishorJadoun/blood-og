@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build": "vite build",
     "dev": "cf dev",
     "deploy": "cf deploy",
     "cf-typegen": "cf workers types"
@@ -11,6 +12,8 @@
     "cf-og": "workspace:*"
   },
   "devDependencies": {
-    "cf": "^1.4.0"
+    "@cloudflare/vite-plugin": "^2.2.3",
+    "cf": "^1.4.0",
+    "vite": "^8.4.6"
   }
 }
