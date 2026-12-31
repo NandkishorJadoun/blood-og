@@ -58,7 +58,7 @@ export default {
   async fetch() {
     return new ImageResponse(
       `<div style="display:flex;flex-direction:column;justify-content:center;width:100vw;height:100vh;padding:72px;gap:20px;background:linear-gradient(180deg,#0f172a,#1e293b);">
-         <h1 data-max-lines="2" data-ellipsis="true" style="font-family:sans;font-size:44px;color:#f8fafc;">Hello from cf-og</h1>
+         <h1 style="font-family:sans;font-size:44px;color:#f8fafc;-webkit-line-clamp:2;text-overflow:ellipsis;">Hello from cf-og</h1>
        </div>`,
       { width: 1200, height: 630 },
     )
@@ -103,23 +103,22 @@ The runtime compiler (`compileHtmlToRuntimeIR`) supports a focused, fast subset 
 - `align-items` (`start`, `flex-start`, `center`, `end`, `flex-end`, `stretch`)
 - `justify-content` (`start`, `flex-start`, `center`, `end`, `flex-end`, `space-between`)
 - `position` (`relative`, `absolute`), `left`, `top`, `width`, `height`, `max-width`, `max-height` (units: `px`, `%`, `vw`, `vh`)
-- `padding` (1–4 value shorthands), `padding-top`/`right`/`bottom`/`left`
+- `padding` and `margin` (1–4 value shorthands, `top`/`right`/`bottom`/`left`), `box-sizing` (`border-box` default, `content-box`)
 
 ### Visuals & Typography
 - `background-color`, `background` (root-level 2-stop `linear-gradient` with angle or `to <side/corner>`)
 - `color`, `opacity`, `border`, `border-width`, `border-color`, `border-radius`
-- Colors: `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, and basic named colors (`transparent`, `black`, `white`, `red`, `blue`, `green`, `gray`/`grey`, `orange`, `slate`)
-- `font-family`, `font-size` (snaps to nearest pre-baked slot), `font-weight`, `line-height`, `letter-spacing` (`px` / `em`)
+- Colors: `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `transparent`, `currentColor`, and all CSS Color Level 4 named keywords
+- `font-family` (including fallback lists like `"Inter", sans-serif`), `font-size` (snaps to nearest pre-baked slot with deduplicated warnings when unbaked), `font-weight`, `line-height` (unitless, `%`, `em`/`rem`, `px`, `normal`), `letter-spacing` (`px` / `em`)
 - `text-align` (`left`, `center`, `right`), `text-transform` (`none`, `uppercase`), `text-overflow: ellipsis`, `-webkit-line-clamp`
 
 ### Tags & Attributes
-- Tags: `<div>`, `<span>`, `<p>`, `<h1>`–`<h3>`, `<text>`, `<br>`, `<img data-sprite="..." />`, `<pill-list>`
-- `data-max-lines`, `data-ellipsis`, `data-uppercase`, `data-size-steps="52,44"` (width-measured font stepping), `data-hide-if-empty`
-- `data-sprite="<name>"` for pre-baked sprites on `<img>`
-- `data-items="a,b,c"`, `data-pill-style="..."`, `data-baseline-offset` on `<pill-list>`
+- Standard HTML tags only: `<div>`, `<span>`, `<p>`, `<h1>`–`<h3>`, `<text>`, `<br>`, `<img src="sprite:<name>" />`
+- No custom `data-*` attributes required — use standard CSS (`-webkit-line-clamp`, `text-overflow: ellipsis`, `text-transform: uppercase`, flex-wrap `<div>` + `<span>` pills)
+- Also accepts plain VNode / JSX objects (`{ type, props: { style, children } }`) in `new ImageResponse(el, opts)`
 
 ### Current Limitations
-- No `margin`, directional borders (`border-top`/`bottom`/`left`/`right`), or `hsl()`/`hsla()` / full CSS named colors yet
+- No directional borders (`border-top`/`bottom`/`left`/`right`) or `hsl()`/`hsla()` yet
 - No mixed inline text runs (e.g. `<div>Hello <span>world</span></div>`)
 - `linear-gradient` is supported on the root element only when no `background` SVG is active
 - No runtime font decoding, remote image fetching, or RTL/complex shaping

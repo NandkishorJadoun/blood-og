@@ -183,21 +183,26 @@ const BG_HTML_SAMPLES: BgHtmlSample[] = [
     name: 'bg-bangalore',
     html: `<div style="display:flex;position:relative;width:1200px;height:630px;flex-direction:column;">
       <div style="display:flex;position:absolute;left:650px;top:90px;width:442px;height:36px;flex-direction:row;justify-content:flex-end;align-items:center;gap:10px;">
-        <img data-sprite="verified" style="width:24px;height:24px;border-radius:12px;" />
+        <img src="sprite:verified" style="width:24px;height:24px;border-radius:12px;" />
         <div style="display:flex;flex-direction:row;align-items:center;height:32px;padding:0 14px;background-color:#f5e6dc;border-radius:6px;">
-          <span data-uppercase="true" data-max-lines="1" style="font-family:mono;font-size:15px;color:#a93511;">COMMUNITY DOSSIER</span>
+          <span style="font-family:mono;font-size:15px;color:#a93511;text-transform:uppercase;-webkit-line-clamp:1;">COMMUNITY DOSSIER</span>
         </div>
       </div>
       <div style="display:flex;position:absolute;left:108px;top:152px;width:984px;height:320px;flex-direction:column;justify-content:center;align-items:start;gap:14px;">
-        <span data-max-lines="1" style="font-family:mono;font-size:17px;color:#a93511;max-width:940px;">Bangalore · Karnataka</span>
-        <h1 data-size-steps="52,44" data-max-lines="2" data-ellipsis="true" style="font-family:newsreader;font-size:60px;color:#181615;width:984px;max-width:984px;">r/bangalore</h1>
-        <p data-max-lines="3" data-ellipsis="true" style="font-family:jakarta;font-size:25px;color:#645e56;width:984px;max-width:984px;">News, city questions, local recommendations, café guides, and daily discussion — from ₹120 filter coffee to tech &amp; transit.</p>
+        <span style="font-family:mono;font-size:17px;color:#a93511;max-width:940px;-webkit-line-clamp:1;">Bangalore · Karnataka</span>
+        <h1 style="font-family:newsreader;font-size:60px;color:#181615;width:984px;max-width:984px;-webkit-line-clamp:2;text-overflow:ellipsis;">r/bangalore</h1>
+        <p style="font-family:jakarta;font-size:25px;color:#645e56;width:984px;max-width:984px;-webkit-line-clamp:3;text-overflow:ellipsis;">News, city questions, local recommendations, café guides, and daily discussion — from ₹120 filter coffee to tech &amp; transit.</p>
       </div>
       <div style="display:flex;position:absolute;left:108px;top:500px;width:984px;height:76px;flex-direction:row;justify-content:space-between;align-items:center;gap:20px;">
-        <pill-list data-items="Karnataka,City,English,Bengaluru" data-baseline-offset="20" style="display:flex;flex-wrap:wrap;max-width:590px;gap:10px;row-gap:8px;height:30px;" data-pill-style="font-family:mono;font-size:15px;color:#181615;background-color:#f7f4ee;border:1px solid #ded7ca;border-radius:6px;padding:0 12px;" />
+        <div style="display:flex;flex-wrap:wrap;max-width:590px;gap:10px;row-gap:8px;align-items:center;">
+          <span style="font-family:mono;font-size:15px;color:#181615;background-color:#f7f4ee;border:1px solid #ded7ca;border-radius:6px;padding:6px 12px;">Karnataka</span>
+          <span style="font-family:mono;font-size:15px;color:#181615;background-color:#f7f4ee;border:1px solid #ded7ca;border-radius:6px;padding:6px 12px;">City</span>
+          <span style="font-family:mono;font-size:15px;color:#181615;background-color:#f7f4ee;border:1px solid #ded7ca;border-radius:6px;padding:6px 12px;">English</span>
+          <span style="font-family:mono;font-size:15px;color:#181615;background-color:#f7f4ee;border:1px solid #ded7ca;border-radius:6px;padding:6px 12px;">Bengaluru</span>
+        </div>
         <div style="display:flex;flex-direction:row;align-items:center;gap:18px;">
-          <span data-max-lines="1" style="font-family:mono;font-size:16px;color:#181615;">820K members</span>
-          <span data-max-lines="1" style="font-family:mono;font-size:15px;color:#645e56;">indiansubreddits.com</span>
+          <span style="font-family:mono;font-size:16px;color:#181615;-webkit-line-clamp:1;">820K members</span>
+          <span style="font-family:mono;font-size:15px;color:#645e56;-webkit-line-clamp:1;">indiansubreddits.com</span>
         </div>
       </div>
     </div>`,
@@ -206,9 +211,9 @@ const BG_HTML_SAMPLES: BgHtmlSample[] = [
     name: 'bg-long',
     html: `<div style="display:flex;position:relative;width:1200px;height:630px;flex-direction:column;">
       <div style="display:flex;position:absolute;left:108px;top:152px;width:984px;height:320px;flex-direction:column;justify-content:center;align-items:start;gap:14px;">
-        <span data-max-lines="1" style="font-family:mono;font-size:17px;color:#a93511;">Pan-India · Technology &amp; Startups</span>
-        <h1 data-size-steps="52,44" data-max-lines="2" data-ellipsis="true" style="font-family:newsreader;font-size:60px;color:#181615;width:984px;max-width:984px;">r/developersIndia — Engineering, Careers &amp; Open Source</h1>
-        <p data-max-lines="3" data-ellipsis="true" style="font-family:jakarta;font-size:25px;color:#645e56;width:984px;max-width:984px;">A large community discussing systems programming, web performance, salaries (₹12L–₹80L), distributed databases, and open-source tooling built across India.</p>
+        <span style="font-family:mono;font-size:17px;color:#a93511;-webkit-line-clamp:1;">Pan-India · Technology &amp; Startups</span>
+        <h1 style="font-family:newsreader;font-size:60px;color:#181615;width:984px;max-width:984px;-webkit-line-clamp:2;text-overflow:ellipsis;">r/developersIndia — Engineering, Careers &amp; Open Source</h1>
+        <p style="font-family:jakarta;font-size:25px;color:#645e56;width:984px;max-width:984px;-webkit-line-clamp:3;text-overflow:ellipsis;">A large community discussing systems programming, web performance, salaries (₹12L–₹80L), distributed databases, and open-source tooling built across India.</p>
       </div>
     </div>`,
   },
@@ -287,14 +292,19 @@ const DYN_SAMPLES: DynSample[] = [
         <div style="display:flex;padding:8px 16px;background-color:#a5b4fc2b;border:1px solid #a5b4fc66;border-radius:99px;">
           <span style="font-family:mono;font-size:15px;color:#c7d2fe;text-transform:uppercase;">PER-REQUEST HTML</span>
         </div>
-        <img data-sprite="spark" style="width:24px;height:24px;" />
+        <img src="sprite:spark" style="width:24px;height:24px;" />
       </div>
       <div style="display:flex;flex-direction:column;gap:20px;width:100%;">
-        <h1 data-max-lines="2" data-size-steps="52,44" data-ellipsis="true" style="font-family:newsreader;font-size:60px;color:#f9fafb;width:100%;">Arbitrary HTML/CSS inside 10 ms CPU</h1>
-        <p data-max-lines="3" style="font-family:jakarta;font-size:25px;color:#d1d5db;width:92%;">Parsed directly to BOGF Mini-Flex IR at request time. Zero Resvg, zero Yoga, zero template.bin.</p>
+        <h1 style="font-family:newsreader;font-size:60px;color:#f9fafb;width:100%;-webkit-line-clamp:2;text-overflow:ellipsis;">Arbitrary HTML/CSS inside 10 ms CPU</h1>
+        <p style="font-family:jakarta;font-size:25px;color:#d1d5db;width:92%;-webkit-line-clamp:3;">Parsed directly to BOGF Mini-Flex IR at request time. Zero Resvg, zero Yoga, zero template.bin.</p>
       </div>
       <div style="display:flex;flex-direction:row;justify-content:space-between;align-items:center;width:100%;">
-        <pill-list data-items="HTML -> BOGF,Linear Gradient,₹ € £,0 B growth" data-baseline-offset="20" style="display:flex;flex-wrap:wrap;gap:10px;height:30px;" data-pill-style="font-family:mono;font-size:15px;color:#e0e7ff;background-color:#1e1b4b;border:1px solid #4338ca;border-radius:6px;padding:0 12px;" />
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+          <span style="font-family:mono;font-size:15px;color:#e0e7ff;background-color:#1e1b4b;border:1px solid #4338ca;border-radius:6px;padding:6px 12px;">HTML -> BOGF</span>
+          <span style="font-family:mono;font-size:15px;color:#e0e7ff;background-color:#1e1b4b;border:1px solid #4338ca;border-radius:6px;padding:6px 12px;">Linear Gradient</span>
+          <span style="font-family:mono;font-size:15px;color:#e0e7ff;background-color:#1e1b4b;border:1px solid #4338ca;border-radius:6px;padding:6px 12px;">₹ € £</span>
+          <span style="font-family:mono;font-size:15px;color:#e0e7ff;background-color:#1e1b4b;border:1px solid #4338ca;border-radius:6px;padding:6px 12px;">0 B growth</span>
+        </div>
         <span style="font-family:mono;font-size:16px;color:#9ca3af;">cf-og.dev</span>
       </div>
     </div>`,
@@ -308,11 +318,11 @@ const DYN_SAMPLES: DynSample[] = [
         <div style="display:flex;padding:6px 14px;background-color:#38bdf833;border:1px solid #38bdf888;border-radius:99px;">
           <span style="font-family:mono;font-size:15px;color:#bae6fd;text-transform:uppercase;">SPLIT FLEX LAYOUT</span>
         </div>
-        <h1 data-max-lines="2" style="font-family:newsreader;font-size:52px;color:#f8fafc;">Two-column dynamic card with flexGrow</h1>
-        <p data-max-lines="3" style="font-family:jakarta;font-size:25px;color:#cbd5e1;">No pre-compiled layout. Swap columns, cards, gradients, and dimensions on every request.</p>
+        <h1 style="font-family:newsreader;font-size:52px;color:#f8fafc;-webkit-line-clamp:2;">Two-column dynamic card with flexGrow</h1>
+        <p style="font-family:jakarta;font-size:25px;color:#cbd5e1;-webkit-line-clamp:3;">No pre-compiled layout. Swap columns, cards, gradients, and dimensions on every request.</p>
       </div>
       <div style="display:flex;flex-direction:column;width:300px;padding:28px;gap:14px;background-color:#0f172a99;border:1px solid #60a5fa66;border-radius:16px;">
-        <img data-sprite="spark" style="width:24px;height:24px;" />
+        <img src="sprite:spark" style="width:24px;height:24px;" />
         <span style="font-family:mono;font-size:16px;color:#7dd3fc;">Workers Free</span>
         <span style="font-family:newsreader;font-size:44px;color:#ffffff;">~3 ms</span>
         <span style="font-family:jakarta;font-size:25px;color:#94a3b8;">0 B growth · ₹0</span>
@@ -325,11 +335,15 @@ const DYN_SAMPLES: DynSample[] = [
     height: 420,
     html: `<div style="display:flex;flex-direction:column;justify-content:space-between;width:100%;height:100%;padding:48px;background:linear-gradient(180deg, #fffdf9, #f5e6dc);">
       <div style="display:flex;flex-direction:row;align-items:center;gap:12px;">
-        <img data-sprite="verified" style="width:24px;height:24px;border-radius:12px;" />
+        <img src="sprite:verified" style="width:24px;height:24px;border-radius:12px;" />
         <span style="font-family:mono;font-size:16px;color:#a93511;text-transform:uppercase;">DYNAMIC 800×420</span>
       </div>
-      <h1 data-max-lines="2" style="font-family:newsreader;font-size:44px;color:#181615;">Per-request width & height with vertical gradient</h1>
-      <pill-list data-items="800×420,No template.bin,Pure Blood" data-baseline-offset="20" style="display:flex;flex-wrap:wrap;gap:10px;height:30px;" data-pill-style="font-family:mono;font-size:15px;color:#181615;background-color:#fffdf9;border:1px solid #ded7ca;border-radius:6px;padding:0 12px;" />
+      <h1 style="font-family:newsreader;font-size:44px;color:#181615;-webkit-line-clamp:2;">Per-request width & height with vertical gradient</h1>
+      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+        <span style="font-family:mono;font-size:15px;color:#181615;background-color:#fffdf9;border:1px solid #ded7ca;border-radius:6px;padding:6px 12px;">800×420</span>
+        <span style="font-family:mono;font-size:15px;color:#181615;background-color:#fffdf9;border:1px solid #ded7ca;border-radius:6px;padding:6px 12px;">No template.bin</span>
+        <span style="font-family:mono;font-size:15px;color:#181615;background-color:#fffdf9;border:1px solid #ded7ca;border-radius:6px;padding:6px 12px;">Pure Blood</span>
+      </div>
     </div>`,
   },
 ]

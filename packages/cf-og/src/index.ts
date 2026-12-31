@@ -1,4 +1,4 @@
-import type { AtlasFontInfo, CompileHtmlRuntimeOptions, CompileHtmlRuntimeResult, RgbaImageInput, RuntimeIRMeta, SlotKind, SlotValue } from './ir-compiler.js'
+import type { AtlasFontInfo, CompileHtmlRuntimeOptions, CompileHtmlRuntimeResult, RgbaImageInput, RuntimeIRMeta, SlotKind, SlotValue, VNode, VNodeChild, VNodeType } from './ir-compiler.js'
 // cf-og v2 runtime (Cloudflare Workers, Node, Bun compatible — zero Node built-ins)
 import {
 
@@ -15,6 +15,9 @@ export type {
   RuntimeIRMeta,
   SlotKind,
   SlotValue,
+  VNode,
+  VNodeChild,
+  VNodeType,
 }
 
 export interface CompiledTemplateMeta {
@@ -40,6 +43,7 @@ export interface HtmlRenderResult {
   cold: boolean
   nodeCount: number
   irBytes: number
+  warnings?: string[]
 }
 
 export interface HtmlRendererConfig {
@@ -57,6 +61,7 @@ export interface HtmlRendererConfig {
   maxSlots?: number
   maxManifestBytes?: number
   maxPayloadBytes?: number
+  onWarning?: (message: string) => void
 }
 
 export interface HtmlRenderOptions {
@@ -66,11 +71,12 @@ export interface HtmlRenderOptions {
   debugColor?: string
   values?: Record<string, SlotValue>
   useTemplate?: boolean
+  onWarning?: (message: string) => void
 }
 
 export interface HtmlOgRenderer {
   memoryBytes: () => number
-  render: (html: string, options?: HtmlRenderOptions) => HtmlRenderResult
+  render: (html: string | VNode, options?: HtmlRenderOptions) => HtmlRenderResult
 }
 
 export interface HtmlImageResponseOptions {
@@ -91,6 +97,7 @@ export interface HtmlImageResponseOptions {
   maxWidth?: number
   maxHeight?: number
   timingHeaders?: boolean
+  onWarning?: (message: string) => void
 }
 
 interface BloodOgWasmExports {
@@ -205,12 +212,27 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
   e.og_init_crc_table(crcPtr, CRC_TABLE_U32)
 
   let coldFlag = true
+  const emittedWarnings = new Set<string>()
+  const handleWarning = (msg: string, callHandler?: (message: string) => void): void => {
+    if (callHandler) {
+      callHandler(msg)
+      return
+    }
+    if (config.onWarning) {
+      config.onWarning(msg)
+      return
+    }
+    if (!emittedWarnings.has(msg)) {
+      emittedWarnings.add(msg)
+      console.warn(msg)
+    }
+  }
 
   return {
     memoryBytes(): number {
       return e.memory.buffer.byteLength
     },
-    render(html: string, renderOpts: HtmlRenderOptions = {}): HtmlRenderResult {
+    render(html: string | VNode, renderOpts: HtmlRenderOptions = {}): HtmlRenderResult {
       const wasCold = coldFlag
       coldFlag = false
 
@@ -238,6 +260,7 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
         solidBg: !useTemplate,
         debug: Boolean(renderOpts.debug),
         values: renderOpts.values ?? {},
+        onWarning: msg => handleWarning(msg, renderOpts.onWarning),
       })
 
       if (compiled.nodeCount > maxNodes) {
@@ -298,6 +321,7 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
         cold: wasCold,
         nodeCount: compiled.nodeCount,
         irBytes: compiled.manifest.length,
+        warnings: compiled.warnings,
       }
     },
   }
@@ -331,11 +355,11 @@ function getCachedHtmlRenderer(options: HtmlImageResponseOptions): HtmlOgRendere
 }
 
 /**
- * Drop-in Response subclass for dynamic HTML/CSS Open Graph rendering:
- *   `new ImageResponse(htmlString, options)`
+ * Drop-in Response subclass for dynamic HTML/CSS or VNode/JSX Open Graph rendering:
+ *   `new ImageResponse(htmlOrVNode, options)`
  */
 export class ImageResponse extends Response {
-  constructor(html: string, options: HtmlImageResponseOptions = {}) {
+  constructor(html: string | VNode, options: HtmlImageResponseOptions = {}) {
     const renderer = options.renderer ?? getCachedHtmlRenderer(options)
     const res = renderer.render(html, {
       width: options.width,
@@ -344,6 +368,7 @@ export class ImageResponse extends Response {
       debugColor: options.debugColor,
       values: options.values,
       useTemplate: options.useTemplate,
+      onWarning: options.onWarning,
     })
 
     const headers = new Headers(options.headers)
