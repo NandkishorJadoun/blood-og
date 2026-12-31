@@ -711,17 +711,19 @@ function getCachedHtmlRenderer(options: HtmlImageResponseOptions): HtmlOgRendere
 /**
  * Drop-in Response subclass with `workers-og`-inspired ergonomics and defaults.
  *
- * Supports two modes sharing the same Blood `wasm32` engine:
- *   1. Compiled template mode: `new ImageResponse(compiled, values, options)`
- *   2. Dynamic HTML/CSS mode:  `new ImageResponse(htmlString, options)`
+ * Primary API — dynamic HTML/CSS mode (like `workers-og`):
+ *   `new ImageResponse(htmlString, options)`
+ *
+ * Optional fast path — pre-compiled template mode (`template.bin` dirty-band DEFLATE):
+ *   `new ImageResponse(compiled, values, options)`
  */
 export class ImageResponse extends Response {
+  constructor(html: string, options?: HtmlImageResponseOptions);
   constructor(
     compiled: CompiledTemplate,
     values?: Record<string, SlotValue> & { styles?: CardStylesMap },
     options?: ImageResponseOptions,
   );
-  constructor(html: string, options?: HtmlImageResponseOptions);
   constructor(
     input: CompiledTemplate | string,
     valuesOrOptions: (Record<string, SlotValue> & { styles?: CardStylesMap }) | HtmlImageResponseOptions = {},

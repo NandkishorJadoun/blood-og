@@ -11,7 +11,6 @@
     "test:watch": "vitest",
     "ci": "pnpm run check && pnpm run typecheck && pnpm run build && pnpm run test",
     "check": "cd core && ~/.blood/bin/blood check",
-    "compile:example": "node packages/cf-og/bin/cf-og.mjs compile examples/indian-subreddits.config.mjs --out assets/out",
     "bench": "bun bench/bench.mjs",
     "bench:node": "node bench/bench.mjs",
     "dev": "pnpm --filter @cf-og/playground run dev",

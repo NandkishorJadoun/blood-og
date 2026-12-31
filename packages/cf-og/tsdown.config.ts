@@ -4,6 +4,7 @@ export default defineConfig({
   entry: {
     index: "src/index.ts",
     build: "src/build.ts",
+    vite: "src/vite.ts",
   },
   format: ["esm"],
   dts: true,

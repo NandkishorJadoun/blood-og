@@ -40,6 +40,13 @@
       "types": "./dist/build.d.ts",
       "import": "./dist/build.js"
     },
+    "./vite": {
+      "types": "./dist/vite.d.ts",
+      "import": "./dist/vite.js"
+    },
+    "./vite/client": {
+      "types": "./client.d.ts"
+    },
     "./wasm": "./dist/cf_og.wasm"
   },
   "files": [
@@ -47,6 +54,7 @@
     "dist/*.d.ts",
     "dist/*.map",
     "dist/cf_og.wasm",
+    "client.d.ts",
     "bin"
   ],
   "scripts": {
