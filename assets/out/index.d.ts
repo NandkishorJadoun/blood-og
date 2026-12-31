@@ -1,11 +1,15 @@
-import type { CompiledTemplate } from "blood-og";
+import type { CompiledTemplate, NodeStyleOverride } from "blood-og";
 export interface CardValues {
-  "eyebrow"?: string | string[] | null;
-  "subtitle"?: string | string[] | null;
-  "title"?: string | string[] | null;
-  "description"?: string | string[] | null;
-  "pills"?: string | string[] | null;
-  "statLabel"?: string | string[] | null;
-  "host"?: string | string[] | null;
+  "badge"?: string | { width: number; height: number; data: Uint8Array } | null;
+  "title"?: string | null;
+  "description"?: string | null;
+  "pills"?: string[] | string | null;
+  "eyebrow"?: string | null;
+  "avatar"?: string | { width: number; height: number; data: Uint8Array } | null;
+  "subtitle"?: string | null;
+  "statLabel"?: string | null;
+  "host"?: string | null;
 }
+export type CardNodeName = "root" | "headerRight" | "middle" | "footer" | "badge" | "eyebrowBox" | "subRow" | "title" | "description" | "pills" | "footerMeta" | "eyebrow" | "avatar" | "subtitle" | "statLabel" | "host";
+export type CardStyles = Partial<Record<CardNodeName, NodeStyleOverride>>;
 export function bindWasm(wasm: WebAssembly.Module): CompiledTemplate;

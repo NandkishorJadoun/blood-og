@@ -1,10 +1,19 @@
 # blood-og
 
-A standalone, reusable Open Graph (`1200×630`) indexed-PNG library with [`workers-og`](https://github.com/kvnang/workers-og)-inspired ergonomics, powered by a data-driven [Blood](https://blood-lang.org) → `wasm32` blitter and fast LZ77 PNG encoder.
+A standalone Open Graph PNG renderer with [`workers-og`](https://github.com/kvnang/workers-og)-like ergonomics, powered by a **Static/Dynamic Split + Mini-Flex Binary IR + Dirty-Band Truecolor Compositor** compiled from [Blood](https://blood-lang.org) → `wasm32`.
 
-Designed to stay well inside Cloudflare Workers' Free-plan **10 ms CPU time limit** (**`2 ms` warm median CPU** in production Observability vs. `~1,034 ms` avg CPU / `~92%` `exceededCpu` for `workers-og`).
+Designed for Cloudflare Workers' Free-plan **10 ms CPU time limit** (**`3 ms` warm median CPU** in production Observability with **0% `exceededCpu`**, **`~2.2 ms` warm median** on Node V8, **0 B** Wasm linear-memory growth after init, zero Wasm imports).
 
-See [DESIGN.md](./DESIGN.md) for the binary manifest/asset format and explicit non-goals.
+See [DESIGN.md](./DESIGN.md) for the v2 binary format (`BOGT` / `BOGA` / `BOGF` / `BOGP`), Mini-Flex IR specification, and dirty-band DEFLATE sync-flush pipeline.
+
+## What's in v2
+
+- **`workers-og`-style authoring at build time**: declarative flex element trees (`Box`, `Text`, `PillList`, `Image`) or inline HTML+CSS+`<svg>` (`templateHtml`).
+- **24-bit RGB truecolor compositing**: real Porter-Duff `source-over` alpha blending for text, rounded rects, borders, dynamic colors/opacity, and RGBA sprites/avatars — zero AA halos over gradients, glows, or drop shadows.
+- **Mini-Flex IR runtime layout** (zero recursion): `row`/`column`/`wrap`, `gap`/`rowGap`/`columnGap`, `padding`, `alignItems`, `justifyContent`, `flexGrow`, `position: absolute`, explicit `\n`, word wrap, ellipsis truncation (`…`), width-measured font-size stepping, conditional `hideIfEmpty`, and wrapping `PillList`.
+- **Sorted-codepoint Atlas v2 (`BOGA`)**: O(log N) binary search across full 1–4 byte UTF-8, build-time `fallbackFonts` (e.g. `₹` + accented Latin + smart quotes + `€`/`£`/`·`/`…`), 8-bit or 4-bit alpha, and curated RGBA SVG sprites.
+- **Per-request dynamic styling & images**: override any named node's `color`, `backgroundColor`, `borderColor`, `opacity`, `visible`, or `sprite`, and pass inline pre-decoded RGBA avatars.
+- **Dirty-band PNG encoding**: clean bands are `memcpy`'d as pre-compressed byte-aligned DEFLATE sync-flush blocks; dirty bands are LZ77 fixed-Huffman encoded on the fly; Adler-32 combines across all bands in O(1) via `adler32_combine`.
 
 ## Usage
 
@@ -14,26 +23,9 @@ See [DESIGN.md](./DESIGN.md) for the binary manifest/asset format and explicit n
 node bin/blood-og.mjs compile examples/indian-subreddits.config.mjs --out assets/out
 ```
 
-Or programmatically with `loadGoogleFont` + `compileTemplate`:
-
-```js
-import { compileTemplate, loadGoogleFont } from "blood-og/build";
-
-const font = await loadGoogleFont({ family: "Newsreader", weight: 600 });
-const assets = await compileTemplate({
-  width: 1200,
-  height: 630,
-  templateSvg: "<svg ...>...</svg>",
-  fonts: { newsreader: font },
-  fontSlots: { title: { font: "newsreader", size: 60, weight: 600, lineHeight: 65 } },
-  ramps: { inkOnSurface: { fg: "#181615", bg: "#fffdf9" } },
-  solids: { surface: "#fffdf9", accent: "#c8431a" },
-  slots: [
-    { name: "title", kind: "text", font: "title", ramp: "inkOnSurface", x: 108, y: 200, maxWidth: 984, maxLines: 2 },
-  ],
-});
-assets.writeTo("assets/out"); // template.bin, palette.bin, atlas.bin, manifest.bin, meta.json, index.js, index.d.ts
-```
+See both examples:
+- [examples/indian-subreddits.config.mjs](./examples/indian-subreddits.config.mjs) — declarative flex tree + static SVG chrome + fallback fonts + sprites + avatar slot.
+- [examples/html-template.config.mjs](./examples/html-template.config.mjs) — inline HTML + CSS + embedded `<svg>` chrome compiled via `templateHtml`.
 
 ### 2. Render in a Cloudflare Worker (`blood-og`)
 
@@ -50,70 +42,82 @@ export default {
       compiled,
       {
         eyebrow: "COMMUNITY DOSSIER",
-        subtitle: "Bangalore",
+        badge: "verified",
+        subtitle: "Bangalore · Karnataka",
         title: "r/bangalore",
-        description: "News, city questions, local recommendations, and daily discussion.",
-        pills: ["Karnataka", "City", "English"],
+        description: "News, café guides, and daily discussion — from ₹120 filter coffee to tech & transit.",
+        pills: ["Karnataka", "City", "English", "Bengaluru"],
         statLabel: "820K members",
         host: "indiansubreddits.com",
       },
       {
         debug: false,
         timingHeaders: true,
-        headers: { "cache-control": "public, max-age=3600, s-maxage=86400" },
+        styles: {
+          eyebrowBox: { backgroundColor: "#dbeafe", borderColor: "#93c5fd" },
+          eyebrow: { color: "#1d4ed8" },
+        },
       },
     );
   },
 };
 ```
 
-## Benchmarks (Generic Manifest-Driven Library)
+`ImageResponse` defaults to `content-type: image/png` and `cache-control: public, immutable, no-transform, max-age=31536000` (switched to `no-cache, no-store` when `debug: true` unless overridden).
 
-Built with **Blood `0.0.28`** (`#de7e0ab5`).
+## Benchmarks (`blood-og` v2)
+
+Built with **Blood `0.0.28`** (`#de7e0ab5`), **zero Wasm imports**.
 
 | Artifact | Raw | Gzip |
 |---|---:|---:|
-| `dist/blood_og.wasm` | 26,048 B | 10,909 B |
-| `assets/out/template.bin` | 756,630 B | 6,440 B |
-| `assets/out/palette.bin` | 768 B | ~587 B |
-| `assets/out/atlas.bin` | 157,988 B | 57,204 B |
-| `assets/out/manifest.bin` | 316 B | ~200 B |
-| **Total Worker Upload** | **926.90 KiB** | **78.51 KiB** |
+| `dist/blood_og.wasm` | 45,225 B | 18,703 B (Node) / 18,572 B (Bun) |
+| `assets/out/template.bin` (40 bands @ 16px, 17,099 B pre-deflated) | 2,285,771 B | 27,511 B (Node) / 25,494 B (Bun) |
+| `assets/out/atlas.bin` (7 font slots, 8-bit alpha, 2 sprites) | 580,200 B | 98,679 B (Node) / 91,590 B (Bun) |
+| `assets/out/manifest.bin` (16 IR nodes, 9 slots) | 1,056 B | — |
+| **Total upload (gzip)** | — | **141.82 KiB** (Node) / **132.80 KiB** (Bun) / **146.42 KiB** (Wrangler Worker) |
 
-Linear memory growth across 220 local renders: **0 B** (`3,520 KB` → `3,520 KB`).
+Linear memory growth across 260+ renders: **0 B** (`9,024 KB` → `9,024 KB`).
 
-### Local Benchmarks (`indian-subreddits` fixture via `ImageResponse`)
+### Real Cloudflare Workers Observability (`blood-og-bench.2006.workers.dev`, Version `a92536cb`, FRA)
 
-| Runtime | Cold | Warm Median | p95 | Min | Max |
-|---|---:|---:|---:|---:|---:|
-| Bun (JSC) | 22.334 ms | 1.031 ms | 1.218 ms | 0.969 ms | 2.458 ms |
-| Node (V8) | 8.171 ms | **0.987 ms** | 1.093 ms | 0.938 ms | 2.345 ms |
+25 logged invocations across 5 dynamic payloads (default card, empty-subtitle + custom accent/sprite, Unicode stress test, `debug=1`, alternate city):
 
-Sample PNGs: `bangalore` (`26,631 B`), `long` (`26,990 B`), `nsfw` (`26,833 B`), `debug` (`26,600 B`).
+- **Worker upload:** `2,857.70 KiB` raw / **`146.42 KiB` gzip**
+- **`$workers.outcome`:** **`25/25 ok`**, **`0 exceededCpu` (0.0%)**
+- **CPU time (all 25):** `min=2 ms`, **`median=3 ms`**, **`p95=4 ms`**, `max=11 ms` (cold #1), `mean=3.28 ms`
+- **Warm requests (`24/25`):** 4× `2 ms`, 17× `3 ms`, 3× `4 ms` (`mean=2.96 ms`, `median=3 ms`, `p95=4 ms`)
 
-### Real Cloudflare Workers Observability (`blood-og-bench.2006.workers.dev`, Version `f0e76cdc`, FRA)
+### Local Benchmarks (`indian-subreddits` v2 fixture via `ImageResponse`)
 
-23 logged invocations across 5 dynamic community payloads (including `debug=1`):
+| Runtime | Cold | Mixed Warm Median | p95 | Min | Max | Worst-Case Dense Median (p95) |
+|---|---:|---:|---:|---:|---:|---:|
+| Node (V8) | 12.524 ms | **2.196 ms** | 2.495 ms | 1.528 ms | 3.677 ms | **2.356 ms** (2.413 ms) |
+| Bun (JSC) | 58.954 ms | **2.337 ms** | 2.694 ms | 1.660 ms | 3.380 ms | **2.616 ms** (2.815 ms) |
 
-- **`$workers.outcome`:** **`23/23 ok`**, **`0 exceededCpu` (0.0%)**
-- **CPU time:** **`min=1 ms`**, **`median=2 ms`**, **`p95=5 ms`**, `max=14 ms` (cold #1), **`mean=2.91 ms`**
-- **Warm requests (`22/23`):** 1× `1 ms`, 14× `2 ms`, 3× `3 ms`, 2× `4 ms`, 1× `5 ms`
+Sample 24-bit RGB PNGs (all verified for PNG signature, IHDR, chunk CRCs, full zlib inflation, and exact Adler-32 match):
+- `dist/v2-bangalore.png` (`51,578 B`)
+- `dist/v2-long.png` (`63,582 B`)
+- `dist/v2-worstcase.png` (`70,131 B`)
+- `dist/v2-bangalore-debug.png` (`57,184 B`)
+- `dist/v2-html-template.png` (`116,496 B` Node / `116,984 B` Bun)
 
-### Comparison vs. Previous Milestones
+### Filter & Atlas Alpha Comparison (dense card, Bun)
 
-| Milestone | Wasm (raw) | Node V8 warm median | Worker warm CPU median | `exceededCpu` |
-|---|---:|---:|---:|---:|
-| Step 1 (blank card baseline) | 16,838 B | 0.588 ms | 2–3 ms | 0% |
-| Step 2 (hardcoded `indian-subreddits`) | 19,188 B | 0.957 ms | 2 ms | 0% |
-| **Step 3 (generic manifest library)** | **26,048 B** | **0.987 ms** | **2 ms** | **0%** |
+| `filterMode` | `alphaBits` | Atlas (gzip) | Template Pre-Deflate | PNG Size | Dense Median |
+|---|---|---:|---:|---:|---:|
+| `none` (default) | `8` (default) | 91,590 B | 17,164 B | 67,046 B | **2.474 ms** |
+| `sub` | `8` | 91,590 B | 18,016 B | 74,862 B | 2.577 ms |
+| `none` | `4` | 87,256 B | 17,164 B | 65,174 B | 2.493 ms |
 
 ## Commands
 
 ```sh
-pnpm run compile:example   # Compile examples/indian-subreddits.config.mjs -> assets/out
+pnpm run check             # Type-check Blood code
 pnpm run build:wasm        # Compile Blood -> dist/blood_og.wasm
-pnpm run bench             # Bun (JSC) local verification & benchmark
-pnpm run bench:node        # Node (V8) local verification & benchmark
-cf dev                     # Local Workers dev server
-cf deploy                  # Deploy blood-og-bench test Worker
+pnpm run compile:example   # Compile examples/indian-subreddits.config.mjs -> assets/out
+pnpm run bench             # Bun (JSC) verification & benchmark
+pnpm run bench:node        # Node (V8) verification & benchmark
+pnpm run dev               # Local Workers dev server
+pnpm run deploy            # Deploy blood-og-bench test Worker
 ```

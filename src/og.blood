@@ -1,46 +1,107 @@
 namespace blood_og
 
-// Generic data-driven Open Graph 8-bit indexed PNG renderer.
+// blood-og v2 — Static/Dynamic Split + Mini-Flex IR + Dirty-Band Truecolor Compositor
 //
-// Zero per-request heap allocations and zero hardcoded app layout/colors:
-//   - Caller allocates `raw` (height * (1 + width)), `out`, `crc_table` (256 u32),
-//     and `hash` (8192 u32) once per isolate.
-//   - Immutable `template.bin`, `palette.bin`, `atlas.bin`, and `manifest.bin`
-//     are loaded into Wasm linear memory once per isolate.
-//   - Each request copies `template` -> `raw`, renders manifest slots from the
-//     compact binary payload (optionally drawing debug bounding boxes), and
-//     encodes an 8-bit indexed PNG with fast LZ77 + fixed-Huffman deflate.
+// Zero Wasm imports and zero per-request heap allocations:
+//   - Caller allocates `raw` (W * H * 3 RGB), `band_buf` (band_h * (1 + W * 3)),
+//     `out` (worst-case deflated PNG), `crc_table` (256 u32), `hash` (8192 u32),
+//     and `scratch` (layout + style + dirty band flags + slot index table)
+//     once per isolate via `blood_alloc`.
+//   - Immutable `template.bin` ("BOGT"), `atlas.bin` ("BOGA" v2), and
+//     `manifest.bin` ("BOGF" v2) are loaded into linear memory once per isolate.
+//   - Every request:
+//       1. Indexes the BOGP payload slots in O(S) and patches per-node style overrides.
+//       2. Runs a non-recursive 2-pass Mini-Flex layout (bottom-up measure, top-down arrange)
+//          over flat 64-byte IR nodes with explicit `\n`, word wrap, ellipsis truncation,
+//          width-measured font-size stepping, flexWrap, gap, padding, alignItems,
+//          justifyContent, flexGrow, position: absolute, and hideIfEmpty.
+//       3. Tracks exact dirty horizontal bands, copying static RGB pixels ONLY for dirty bands.
+//       4. Composites anti-aliased rounded rects, borders, SDF-clipped RGBA sprites/avatars,
+//          and O(log N) binary-searched atlas glyphs using Porter-Duff source-over alpha
+//          blending (zero halos over gradients, glows, or photos).
+//       5. Encodes dirty-band PNG: clean bands are memcpy'd as pre-compressed byte-aligned
+//          DEFLATE sync-flush blocks; dirty bands are filtered (None or Sub) and encoded
+//          with fast LZ77 + fixed-Huffman deflate ending in a sync-flush block; Adler-32
+//          checksums are combined across all bands in O(1) via `adler32_combine`.
 
-const HASH_BITS: u32 = 13u32 // 8192-entry hash table (32 KB)
+const HASH_BITS: u32 = 13u32
 const HASH_SIZE: u64 = 8192
 const HASH_MASK: u32 = 8191u32
 const WINDOW_SIZE: u64 = 32768
 const MAX_MATCH: u64 = 258
-const PALETTE_LEN: u64 = 768 // 256 RGB triplets
+const ADLER_BASE: u64 = 65521
 
-// Manifest magic: "BOGM" (0x4D474F42)
-const MANIFEST_MAGIC: u32 = 0x4D474F42u32
-const MANIFEST_HDR_SIZE: u64 = 24
-const GROUP_STRIDE: u64 = 12
-const SLOT_STRIDE: u64 = 40
+// Asset magic numbers (little-endian ASCII)
+const TPL_MAGIC: u32 = 0x54474F42u32     // "BOGT"
+const ATLAS_MAGIC: u32 = 0x41474F42u32   // "BOGA"
+const MANIFEST_MAGIC: u32 = 0x46474F42u32 // "BOGF"
+const PAYLOAD_MAGIC: u32 = 0x50474F42u32  // "BOGP"
 
-// Slot kinds
-const KIND_TEXT: u8 = 0u8
-const KIND_PILL_TEXT: u8 = 1u8
-const KIND_PILL_LIST: u8 = 2u8
-const KIND_RECT: u8 = 3u8
+// Structure sizes
+const TPL_HDR_SIZE: u64 = 32
+const BAND_ENTRY_SIZE: u64 = 16
+const ATLAS_HDR_SIZE: u64 = 32
+const FONT_ENTRY_SIZE: u64 = 20
+const GLYPH_ENTRY_SIZE: u64 = 16
+const SPRITE_ENTRY_SIZE: u64 = 16
+const MANIFEST_HDR_SIZE: u64 = 32
+const NODE_STRIDE: u64 = 64
+const PAYLOAD_HDR_SIZE: u64 = 12
+const OVERRIDE_STRIDE: u64 = 8
 
-// Slot flags
+// IR node kinds
+const NODE_BOX: u8 = 0u8
+const NODE_TEXT: u8 = 1u8
+const NODE_PILL_LIST: u8 = 2u8
+const NODE_IMAGE: u8 = 3u8
+
+// IR node flags (byte 1)
 const FLAG_UPPERCASE: u8 = 1u8
 const FLAG_HAS_BORDER: u8 = 2u8
 const FLAG_HIDE_IF_EMPTY: u8 = 4u8
-const FLAG_FLOW_VERTICAL: u8 = 8u8
+const FLAG_FLEX_ROW: u8 = 8u8
+const FLAG_FLEX_WRAP: u8 = 16u8
+const FLAG_POS_ABS: u8 = 32u8
+const FLAG_HAS_BG: u8 = 64u8
+const FLAG_STATIC_TEXT: u8 = 128u8
 
-// Payload flags
+// IR extra_flags (u16 at byte 62)
+const XFLAG_WIDTH_STEP: u32 = 1u32
+const XFLAG_ELLIPSIS: u32 = 4u32
+const XFLAG_FLEX_SHRINK: u32 = 8u32
+const XFLAG_HIDE_FALSY: u32 = 16u32
+
+// Payload flags & slot kinds
 const PAYLOAD_DEBUG: u8 = 1u8
+const PSLOT_TEXT: u8 = 0u8
+const PSLOT_LIST: u8 = 1u8
+const PSLOT_RGBA: u8 = 2u8
+const PSLOT_SPRITE: u8 = 3u8
+
+// Override property ids
+const OVR_VISIBLE: u8 = 0u8
+const OVR_FG_RGBA: u8 = 1u8
+const OVR_BG_RGBA: u8 = 2u8
+const OVR_BORDER_RGBA: u8 = 3u8
+const OVR_OPACITY: u8 = 4u8
+const OVR_SPRITE: u8 = 5u8
+
+// Atlas glyph flags
+const GFLAG_ALPHA8: u8 = 1u8
+
+// Sentinels
+const NONE_U16: u64 = 0xFFFF
+const NONE_U8: u8 = 0xFFu8
+const LIST_SEP: u8 = 0x1Fu8
+const ELLIPSIS_CP: u32 = 0x2026u32
+
+// Scratch layout strides (in u32 elements)
+const LAY_STRIDE: u64 = 8   // x, y, w, h, visible, font_slot, line_count, content_w
+const STY_STRIDE: u64 = 5   // fg, bg, border, opacity_and_vis, sprite_idx
+const SLT_STRIDE: u64 = 3   // kind, data_off, data_len
 
 // ---------------------------------------------------------------------------
-// Low-level little-endian readers & big-endian writers
+// Low-level integer readers & writers
 // ---------------------------------------------------------------------------
 
 @overflow(wrap)
@@ -73,16 +134,42 @@ fn rd_u32_le(data: [u8], pos: u64) -> u32 {
 }
 
 @overflow(wrap)
+fn u32_to_i64(v: u32) -> i64 {
+    if (v & 0x80000000u32) != 0u32 {
+        v.to_i64() - 4294967296
+    } else {
+        v.to_i64()
+    }
+}
+
+@overflow(wrap)
 fn put_u32_be(mut dst: [u8], pos: u64, val: u32) -> u64 {
-    dst[pos] = ((val >> 24u32) & 0xffu32).to_u8()
-    dst[pos + 1] = ((val >> 16u32) & 0xffu32).to_u8()
-    dst[pos + 2] = ((val >> 8u32) & 0xffu32).to_u8()
-    dst[pos + 3] = (val & 0xffu32).to_u8()
+    dst[pos] = ((val >> 24u32) & 0xFFu32).to_u8()
+    dst[pos + 1] = ((val >> 16u32) & 0xFFu32).to_u8()
+    dst[pos + 2] = ((val >> 8u32) & 0xFFu32).to_u8()
+    dst[pos + 3] = (val & 0xFFu32).to_u8()
     pos + 4
 }
 
+@overflow(wrap)
+fn rgba_r(c: u32) -> u64 { (c & 0xFFu32).to_u64() }
+
+@overflow(wrap)
+fn rgba_g(c: u32) -> u64 { ((c >> 8u32) & 0xFFu32).to_u64() }
+
+@overflow(wrap)
+fn rgba_b(c: u32) -> u64 { ((c >> 16u32) & 0xFFu32).to_u64() }
+
+@overflow(wrap)
+fn rgba_a(c: u32) -> u64 { ((c >> 24u32) & 0xFFu32).to_u64() }
+
+@overflow(wrap)
+fn mul255(a: u64, b: u64) -> u64 {
+    ((a * b) * 257 + 32768) >> 16
+}
+
 // ---------------------------------------------------------------------------
-// CRC-32 & Adler-32
+// CRC-32, Adler-32, and O(1) adler32_combine
 // ---------------------------------------------------------------------------
 
 @export("og_init_crc_table")
@@ -113,7 +200,7 @@ fn crc32_chunk(table: [u32], data: [u8], type_start: u64, end: u64) -> u32 {
         if i >= end {
             break acc
         }
-        let idx = ((acc ^ data[i].to_u32()) & 0xffu32).to_u64()
+        let idx = ((acc ^ data[i].to_u32()) & 0xFFu32).to_u64()
         continue(i + 1, table[idx] ^ (acc >> 8u32))
     }
     c ^ 0xFFFFFFFFu32
@@ -121,7 +208,6 @@ fn crc32_chunk(table: [u32], data: [u8], type_start: u64, end: u64) -> u32 {
 
 @overflow(wrap)
 fn adler32_bytes(data: [u8], len: u64) -> u32 {
-    let base: u32 = 65521u32
     loop (pos: u64 = 0, s1: u32 = 1u32, s2: u32 = 0u32) {
         if pos >= len {
             break (s2 << 16u32) | s1
@@ -131,7 +217,7 @@ fn adler32_bytes(data: [u8], len: u64) -> u32 {
         let end = pos + chunk
         let (ns1, ns2) = loop (i: u64 = pos, a: u32 = s1, b: u32 = s2) {
             if i >= end {
-                break (a % base, b % base)
+                break (a % 65521u32, b % 65521u32)
             }
             let na = a + data[i].to_u32()
             let nb = b + na
@@ -141,57 +227,129 @@ fn adler32_bytes(data: [u8], len: u64) -> u32 {
     }
 }
 
+@overflow(wrap)
+fn adler32_combine(adler1: u32, adler2: u32, len2: u64) -> u32 {
+    let rem = len2 % ADLER_BASE
+    let s1_a = (adler1 & 0xFFFFu32).to_u64()
+    let s2_a = ((adler1 >> 16u32) & 0xFFFFu32).to_u64()
+    let s1_b = (adler2 & 0xFFFFu32).to_u64()
+    let s2_b = ((adler2 >> 16u32) & 0xFFFFu32).to_u64()
+    let sum1 = (s1_a + s1_b + ADLER_BASE - 1) % ADLER_BASE
+    let sum2 = (rem * s1_a + s2_a + s2_b + ADLER_BASE - rem) % ADLER_BASE
+    ((sum2 << 16) | sum1).to_u32()
+}
+
 // ---------------------------------------------------------------------------
-// Drawing primitives
+// Porter-Duff RGB Truecolor Blending & Drawing Primitives
 // ---------------------------------------------------------------------------
 
 @overflow(wrap)
-fn draw_debug_box(mut raw: [u8], width: i64, height: i64, row_stride: u64, x0: i64, y0: i64, w: i64, h: i64, color: u8) {
+fn blend_px(mut raw: [u8], off: u64, sr: u64, sg: u64, sb: u64, sa: u64) {
+    if sa == 0 {
+        return
+    }
+    if sa >= 255 {
+        raw[off] = sr.to_u8()
+        raw[off + 1] = sg.to_u8()
+        raw[off + 2] = sb.to_u8()
+        return
+    }
+    let inv = 255 - sa
+    let dr = raw[off].to_u64()
+    let dg = raw[off + 1].to_u64()
+    let db = raw[off + 2].to_u64()
+    raw[off] = (((sr * sa + dr * inv) * 257 + 32768) >> 16).to_u8()
+    raw[off + 1] = (((sg * sa + dg * inv) * 257 + 32768) >> 16).to_u8()
+    raw[off + 2] = (((sb * sa + db * inv) * 257 + 32768) >> 16).to_u8()
+}
+
+@overflow(wrap)
+fn draw_debug_box_rgb(
+    mut raw: [u8],
+    width: i64,
+    height: i64,
+    x0: i64,
+    y0: i64,
+    w: i64,
+    h: i64,
+    color: u32,
+) {
     if w <= 0 || h <= 0 {
         return
     }
+    let r = rgba_r(color)
+    let g = rgba_g(color)
+    let b = rgba_b(color)
+    let a = rgba_a(color)
+    let row_bytes = width.to_u64() * 3
     let x1 = x0 + w - 1
     let y1 = y0 + h - 1
     for x in x0..=x1 {
         if x >= 0 && x < width {
+            let xo = x.to_u64() * 3
             if y0 >= 0 && y0 < height {
-                raw[y0.to_u64() * row_stride + 1 + x.to_u64()] = color
+                blend_px(mut raw, y0.to_u64() * row_bytes + xo, r, g, b, a)
             }
-            if y1 >= 0 && y1 < height {
-                raw[y1.to_u64() * row_stride + 1 + x.to_u64()] = color
+            if y1 >= 0 && y1 < height && y1 != y0 {
+                blend_px(mut raw, y1.to_u64() * row_bytes + xo, r, g, b, a)
             }
         }
     }
-    for y in y0..=y1 {
-        if y >= 0 && y < height {
-            let row = y.to_u64() * row_stride + 1
-            if x0 >= 0 && x0 < width {
-                raw[row + x0.to_u64()] = color
-            }
-            if x1 >= 0 && x1 < width {
-                raw[row + x1.to_u64()] = color
+    if y1 > y0 + 1 {
+        for y in (y0 + 1)..y1 {
+            if y >= 0 && y < height {
+                let row = y.to_u64() * row_bytes
+                if x0 >= 0 && x0 < width {
+                    blend_px(mut raw, row + x0.to_u64() * 3, r, g, b, a)
+                }
+                if x1 >= 0 && x1 < width && x1 != x0 {
+                    blend_px(mut raw, row + x1.to_u64() * 3, r, g, b, a)
+                }
             }
         }
     }
 }
 
+// Fast exact SDF anti-aliased rounded rectangle with optional border width.
 @overflow(wrap)
-fn draw_rounded_rect(
+fn draw_rounded_rect_rgb(
     mut raw: [u8],
     width: i64,
     height: i64,
-    row_stride: u64,
     x0: i64,
     y0: i64,
     w: i64,
     h: i64,
-    radius: i64,
-    fill_idx: u8,
-    fill_aa_ramp: u32,
-    border_idx: u8,
-    border_aa_ramp: u32,
+    radius_in: i64,
+    border_w_in: i64,
+    fill_rgba: u32,
+    border_rgba: u32,
+    opacity: u64,
+    has_fill: bool,
     has_border: bool,
 ) {
+    if w <= 0 || h <= 0 || opacity == 0 {
+        return
+    }
+    let fr = rgba_r(fill_rgba)
+    let fg = rgba_g(fill_rgba)
+    let fb = rgba_b(fill_rgba)
+    let fa = mul255(rgba_a(fill_rgba), opacity)
+    let br = rgba_r(border_rgba)
+    let bg = rgba_g(border_rgba)
+    let bb = rgba_b(border_rgba)
+    let ba = mul255(rgba_a(border_rgba), opacity)
+
+    let do_fill = has_fill && fa > 0
+    let bw = if has_border && ba > 0 && border_w_in > 0 { border_w_in } else { 0 }
+    if !do_fill && bw == 0 {
+        return
+    }
+
+    let max_r = (if w < h { w } else { h }) / 2
+    let radius = if radius_in > max_r { max_r } else if radius_in < 0 { 0 } else { radius_in }
+    let row_bytes = width.to_u64() * 3
+
     let x1 = x0 + w
     let y1 = y0 + h
     let cy0 = if y0 < 0 { 0 } else { y0 }
@@ -199,60 +357,116 @@ fn draw_rounded_rect(
     let cx0 = if x0 < 0 { 0 } else { x0 }
     let cx1 = if x1 > width { width } else { x1 }
 
+    // Pure axis-aligned fast path when radius == 0
+    if radius == 0 {
+        for y in cy0..cy1 {
+            let row = y.to_u64() * row_bytes
+            let in_y_border = bw > 0 && (y - y0 < bw || y1 - 1 - y < bw)
+            if in_y_border {
+                for x in cx0..cx1 {
+                    blend_px(mut raw, row + x.to_u64() * 3, br, bg, bb, ba)
+                }
+            } else {
+                for x in cx0..cx1 {
+                    let is_b = bw > 0 && (x - x0 < bw || x1 - 1 - x < bw)
+                    if is_b {
+                        blend_px(mut raw, row + x.to_u64() * 3, br, bg, bb, ba)
+                    } else if do_fill {
+                        blend_px(mut raw, row + x.to_u64() * 3, fr, fg, fb, fa)
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    let r_outer = radius * 256
+    let outer_hi = (r_outer + 128) * (r_outer + 128)
+    let outer_lo = (r_outer - 128) * (r_outer - 128)
+    let outer_span = outer_hi - outer_lo
+
+    let r_inner = (radius - bw) * 256
+    let inner_hi = if r_inner > 0 { (r_inner + 128) * (r_inner + 128) } else { 0 }
+    let inner_lo = if r_inner > 128 { (r_inner - 128) * (r_inner - 128) } else { 0 }
+    let inner_span = inner_hi - inner_lo
+
     for y in cy0..cy1 {
-        let row = y.to_u64() * row_stride + 1
+        let row = y.to_u64() * row_bytes
         let dy_top = y0 + radius - 1 - y
         let dy_bot = y - (y1 - radius)
         let dy = if dy_top > 0 { dy_top } else if dy_bot > 0 { dy_bot } else { 0 }
 
         if dy == 0 {
-            if has_border && (y == y0 || y == y1 - 1) {
-                for x in cx0..cx1 {
-                    raw[row + x.to_u64()] = border_idx
-                }
-            } else if has_border {
-                if x0 >= 0 && x0 < width {
-                    raw[row + x0.to_u64()] = border_idx
-                }
-                let ix0 = if x0 + 1 < 0 { 0 } else { x0 + 1 }
-                let ix1 = if x1 - 1 > width { width } else { x1 - 1 }
-                for x in ix0..ix1 {
-                    raw[row + x.to_u64()] = fill_idx
-                }
-                if x1 - 1 >= 0 && x1 - 1 < width {
-                    raw[row + (x1 - 1).to_u64()] = border_idx
-                }
-            } else {
-                for x in cx0..cx1 {
-                    raw[row + x.to_u64()] = fill_idx
+            // Flat horizontal middle rows (fast path!)
+            for x in cx0..cx1 {
+                let is_b = bw > 0 && (x - x0 < bw || x1 - 1 - x < bw)
+                if is_b {
+                    blend_px(mut raw, row + x.to_u64() * 3, br, bg, bb, ba)
+                } else if do_fill {
+                    blend_px(mut raw, row + x.to_u64() * 3, fr, fg, fb, fa)
                 }
             }
         } else {
             let dy_f = dy * 256
-            let r_outer = radius * 256
-            let r_inner = (radius - 1) * 256
-            let outer_hi = (r_outer + 128) * (r_outer + 128)
-            let outer_lo = (r_outer - 128) * (r_outer - 128)
-            let inner_lo = (r_inner - 128) * (r_inner - 128)
-            let span = outer_hi - outer_lo
-
+            let dy2 = dy_f * dy_f
+            let in_flat_border_y = bw > 0 && (y - y0 < bw || y1 - 1 - y < bw)
             for x in cx0..cx1 {
                 let dx_left = x0 + radius - 1 - x
                 let dx_right = x - (x1 - radius)
                 let dx = if dx_left > 0 { dx_left } else if dx_right > 0 { dx_right } else { 0 }
-                let d2 = dx * dx * 65536 + dy_f * dy_f
+                let off = row + x.to_u64() * 3
 
-                if d2 <= outer_lo {
-                    if has_border && (y == y0 || y == y1 - 1 || x == x0 || x == x1 - 1 || d2 >= inner_lo) {
-                        raw[row + x.to_u64()] = border_idx
-                    } else {
-                        raw[row + x.to_u64()] = fill_idx
+                if dx == 0 {
+                    if in_flat_border_y {
+                        blend_px(mut raw, off, br, bg, bb, ba)
+                    } else if do_fill {
+                        blend_px(mut raw, off, fr, fg, fb, fa)
                     }
-                } else if d2 < outer_hi && span > 0 {
-                    let cov = (((outer_hi - d2) * 15) / span).to_u32()
-                    if cov > 0u32 {
-                        let ramp = if has_border { border_aa_ramp } else { fill_aa_ramp }
-                        raw[row + x.to_u64()] = (ramp + cov).to_u8()
+                } else {
+                    let d2 = dx * dx * 65536 + dy2
+                    if d2 >= outer_hi {
+                        // outside corner
+                    } else if bw == 0 {
+                        // fill only with SDF AA
+                        if do_fill {
+                            let cov = if d2 <= outer_lo {
+                                255u64
+                            } else if outer_span > 0 {
+                                (((outer_hi - d2) * 255) / outer_span).to_u64()
+                            } else {
+                                255u64
+                            }
+                            blend_px(mut raw, off, fr, fg, fb, mul255(fa, cov))
+                        }
+                    } else {
+                        // border + optional fill with smooth outer and inner SDF AA
+                        let outer_cov = if d2 <= outer_lo {
+                            255u64
+                        } else if outer_span > 0 {
+                            (((outer_hi - d2) * 255) / outer_span).to_u64()
+                        } else {
+                            255u64
+                        }
+                        if r_inner <= 0 || d2 >= inner_hi {
+                            blend_px(mut raw, off, br, bg, bb, mul255(ba, outer_cov))
+                        } else if d2 <= inner_lo {
+                            if do_fill {
+                                blend_px(mut raw, off, fr, fg, fb, fa)
+                            }
+                        } else {
+                            let fill_cov = if inner_span > 0 {
+                                (((inner_hi - d2) * 255) / inner_span).to_u64()
+                            } else {
+                                0u64
+                            }
+                            if do_fill && fill_cov > 0 {
+                                blend_px(mut raw, off, fr, fg, fb, mul255(fa, fill_cov))
+                            }
+                            let border_cov = if outer_cov > fill_cov { outer_cov - fill_cov } else { 0 }
+                            if border_cov > 0 {
+                                blend_px(mut raw, off, br, bg, bb, mul255(ba, border_cov))
+                            }
+                        }
                     }
                 }
             }
@@ -261,26 +475,56 @@ fn draw_rounded_rect(
 }
 
 // ---------------------------------------------------------------------------
-// Atlas accessors & UTF-8 glyph decoder
+// Atlas v2 ("BOGA") — O(log N) binary-search codepoint lookup + RGBA sprites
 // ---------------------------------------------------------------------------
 
-fn font_off(slot: u64) -> u64 {
-    16 + slot * 16
+fn font_entry_off(atlas: [u8], slot: u64) -> u64 {
+    rd_u32_le(atlas, 12).to_u64() + slot * FONT_ENTRY_SIZE
 }
 
-fn glyph_table_base(atlas: [u8]) -> u64 {
-    let font_count = rd_u32_le(atlas, 4).to_u64()
-    16 + font_count * 16
+fn glyph_table_off(atlas: [u8]) -> u64 {
+    rd_u32_le(atlas, 16).to_u64()
 }
 
-fn glyph_off(atlas: [u8], slot: u64, local_idx: u64) -> u64 {
-    let first = rd_u16_le(atlas, font_off(slot) + 12).to_u64()
-    glyph_table_base(atlas) + (first + local_idx) * 12
+fn sprite_table_off(atlas: [u8]) -> u64 {
+    rd_u32_le(atlas, 24).to_u64()
 }
 
-// Decode next glyph index (0..96) from UTF-8 bytes at `pos`.
+// Binary search for `cp` in sorted glyph table slice belonging to `slot`.
+// Returns byte offset of the 16-byte glyph entry, or 0 if not found.
 @overflow(wrap)
-fn next_glyph(data: [u8], pos: u64, end: u64, upper: bool) -> (u64, u64) {
+fn find_glyph_off(atlas: [u8], slot: u64, cp: u32) -> u64 {
+    let font_count = rd_u16_le(atlas, 6).to_u64()
+    if slot >= font_count {
+        return 0
+    }
+    let fo = font_entry_off(atlas, slot)
+    let first = rd_u32_le(atlas, fo + 12).to_u64()
+    let count = rd_u32_le(atlas, fo + 16).to_u64()
+    if count == 0 {
+        return 0
+    }
+    let base = glyph_table_off(atlas)
+    loop (lo: u64 = 0, hi: u64 = count) {
+        if lo >= hi {
+            break 0
+        }
+        let mid = lo + ((hi - lo) >> 1)
+        let go = base + (first + mid) * GLYPH_ENTRY_SIZE
+        let gcp = rd_u32_le(atlas, go)
+        if gcp == cp {
+            break go
+        } else if gcp < cp {
+            continue(mid + 1, hi)
+        } else {
+            continue(lo, mid)
+        }
+    }
+}
+
+// Decode next UTF-8 codepoint at `pos` inside `data[pos..end]`.
+@overflow(wrap)
+fn next_codepoint(data: [u8], pos: u64, end: u64, upper: bool) -> (u32, u64) {
     let b0 = data[pos]
     if b0 < 0x80u8 {
         let ch = if upper && b0 >= 0x61u8 && b0 <= 0x7Au8 {
@@ -288,29 +532,63 @@ fn next_glyph(data: [u8], pos: u64, end: u64, upper: bool) -> (u64, u64) {
         } else {
             b0
         }
-        let g = if ch >= 0x20u8 && ch <= 0x7Eu8 {
-            (ch - 0x20u8).to_u64()
-        } else {
-            0
-        }
-        (g, pos + 1)
-    } else if b0 == 0xC2u8 && pos + 1 < end && data[pos + 1] == 0xB7u8 {
-        (95, pos + 2) // '·'
-    } else if b0 == 0xE2u8 && pos + 2 < end && data[pos + 1] == 0x80u8 && data[pos + 2] == 0xA6u8 {
-        (96, pos + 3) // '…'
+        (ch.to_u32(), pos + 1)
+    } else if (b0 & 0xE0u8) == 0xC0u8 && pos + 1 < end {
+        let b1 = data[pos + 1].to_u32() & 0x3Fu32
+        let cp = ((b0.to_u32() & 0x1Fu32) << 6u32) | b1
+        (cp, pos + 2)
+    } else if (b0 & 0xF0u8) == 0xE0u8 && pos + 2 < end {
+        let b1 = data[pos + 1].to_u32() & 0x3Fu32
+        let b2 = data[pos + 2].to_u32() & 0x3Fu32
+        let cp = ((b0.to_u32() & 0x0Fu32) << 12u32) | (b1 << 6u32) | b2
+        (cp, pos + 3)
+    } else if (b0 & 0xF8u8) == 0xF0u8 && pos + 3 < end {
+        let b1 = data[pos + 1].to_u32() & 0x3Fu32
+        let b2 = data[pos + 2].to_u32() & 0x3Fu32
+        let b3 = data[pos + 3].to_u32() & 0x3Fu32
+        let cp = ((b0.to_u32() & 0x07u32) << 18u32) | (b1 << 12u32) | (b2 << 6u32) | b3
+        (cp, pos + 4)
     } else {
-        let step = if (b0 & 0xE0u8) == 0xC0u8 {
-            2
-        } else if (b0 & 0xF0u8) == 0xE0u8 {
-            3
-        } else if (b0 & 0xF8u8) == 0xF0u8 {
-            4
-        } else {
-            1
-        }
-        let next = if pos + step <= end { pos + step } else { end }
-        (0, next)
+        (0x20u32, pos + 1)
     }
+}
+
+@overflow(wrap)
+fn glyph_adv_q4(atlas: [u8], slot: u64, cp: u32) -> i64 {
+    let go = find_glyph_off(atlas, slot, cp)
+    if go != 0 {
+        rd_u16_le(atlas, go + 12).to_i64()
+    } else {
+        let fo = font_entry_off(atlas, slot)
+        rd_u16_le(atlas, fo + 8).to_i64()
+    }
+}
+
+@overflow(wrap)
+fn font_line_h(atlas: [u8], slot: u64) -> i64 {
+    let font_count = rd_u16_le(atlas, 6).to_u64()
+    if slot >= font_count {
+        return 0
+    }
+    rd_u16_le(atlas, font_entry_off(atlas, slot) + 2).to_i64()
+}
+
+@overflow(wrap)
+fn font_ascent(atlas: [u8], slot: u64) -> i64 {
+    let font_count = rd_u16_le(atlas, 6).to_u64()
+    if slot >= font_count {
+        return 0
+    }
+    rd_i16_le(atlas, font_entry_off(atlas, slot) + 4)
+}
+
+@overflow(wrap)
+fn font_base_ls_q8(atlas: [u8], slot: u64) -> i64 {
+    let font_count = rd_u16_le(atlas, 6).to_u64()
+    if slot >= font_count {
+        return 0
+    }
+    rd_i16_le(atlas, font_entry_off(atlas, slot) + 10)
 }
 
 @overflow(wrap)
@@ -323,27 +601,80 @@ fn measure_span_px(
     upper: bool,
     extra_ls_q8: i64,
 ) -> i64 {
-    let base_ls_q8 = rd_i16_le(atlas, font_off(slot) + 10)
+    let base_ls_q8 = font_base_ls_q8(atlas, slot)
     let ls_q8 = if extra_ls_q8 != 0 { extra_ls_q8 } else { base_ls_q8 }
     let pen_q8 = loop (pos: u64 = start, acc: i64 = 0) {
         if pos >= end {
             break acc
         }
-        let (gi, next) = next_glyph(data, pos, end, upper)
-        let go = glyph_off(atlas, slot, gi)
-        let adv_q4 = rd_u16_le(atlas, go + 8).to_i64()
+        let (cp, next) = next_codepoint(data, pos, end, upper)
+        let adv_q4 = glyph_adv_q4(atlas, slot, cp)
         let step = adv_q4 * 16 + (if next < end { ls_q8 } else { 0 })
         continue(next, acc + step)
     }
-    (pen_q8 + 128) / 256
+    if pen_q8 <= 0 { 0 } else { (pen_q8 + 255) / 256 }
 }
 
 @overflow(wrap)
-fn blit_span(
+fn blit_glyph_rgb(
     mut raw: [u8],
     width: i64,
     height: i64,
-    row_stride: u64,
+    atlas: [u8],
+    go: u64,
+    draw_x: i64,
+    draw_y: i64,
+    fr: u64,
+    fg: u64,
+    fb: u64,
+    fa: u64,
+) {
+    let pix_off = rd_u32_le(atlas, go + 4).to_u64()
+    if pix_off == 0 {
+        return
+    }
+    let gw = atlas[go + 8].to_i64()
+    let gh = atlas[go + 9].to_i64()
+    if gw <= 0 || gh <= 0 {
+        return
+    }
+    let is_alpha8 = (atlas[go + 14] & GFLAG_ALPHA8) != 0u8
+    let row_bytes = width.to_u64() * 3
+
+    for py in 0..gh {
+        let ty = draw_y + py
+        if ty >= 0 && ty < height {
+            let row = ty.to_u64() * row_bytes
+            let py_base = py * gw
+            for pxi in 0..gw {
+                let tx = draw_x + pxi
+                if tx >= 0 && tx < width {
+                    let lin = (py_base + pxi).to_u64()
+                    let a8 = if is_alpha8 {
+                        atlas[pix_off + lin].to_u64()
+                    } else {
+                        let bv = atlas[pix_off + (lin >> 1)]
+                        let a4 = if (lin & 1) == 0 {
+                            (bv >> 4u8) & 0x0Fu8
+                        } else {
+                            bv & 0x0Fu8
+                        }
+                        a4.to_u64() * 17
+                    }
+                    if a8 > 0 {
+                        blend_px(mut raw, row + tx.to_u64() * 3, fr, fg, fb, mul255(fa, a8))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+fn blit_span_rgb(
+    mut raw: [u8],
+    width: i64,
+    height: i64,
     atlas: [u8],
     slot: u64,
     data: [u8],
@@ -351,55 +682,57 @@ fn blit_span(
     end: u64,
     start_x: i64,
     baseline_y: i64,
-    ramp_base: u32,
+    color_rgba: u32,
+    opacity: u64,
     upper: bool,
     extra_ls_q8: i64,
+    with_ellipsis: bool,
 ) {
-    let base_ls_q8 = rd_i16_le(atlas, font_off(slot) + 10)
+    let fa = mul255(rgba_a(color_rgba), opacity)
+    if fa == 0 {
+        return
+    }
+    let fr = rgba_r(color_rgba)
+    let fg = rgba_g(color_rgba)
+    let fb = rgba_b(color_rgba)
+    let base_ls_q8 = font_base_ls_q8(atlas, slot)
     let ls_q8 = if extra_ls_q8 != 0 { extra_ls_q8 } else { base_ls_q8 }
-    let _ = loop (pos: u64 = start, pen_q8: i64 = start_x * 256) {
+
+    let end_pen = loop (pos: u64 = start, pen_q8: i64 = start_x * 256) {
         if pos >= end {
             break pen_q8
         }
-        let (gi, next) = next_glyph(data, pos, end, upper)
-        let go = glyph_off(atlas, slot, gi)
-        let pix_off = rd_u32_le(atlas, go).to_u64()
-        let gw = atlas[go + 4].to_i64()
-        let gh = atlas[go + 5].to_i64()
-        let bx = rd_i8(atlas, go + 6)
-        let by = rd_i8(atlas, go + 7)
-        let adv_q4 = rd_u16_le(atlas, go + 8).to_i64()
-
-        if gw > 0 && gh > 0 && pix_off > 0 {
+        let (cp, next) = next_codepoint(data, pos, end, upper)
+        let go = find_glyph_off(atlas, slot, cp)
+        let adv_q4 = if go != 0 {
+            let bx = rd_i8(atlas, go + 10)
+            let by = rd_i8(atlas, go + 11)
             let draw_x = (pen_q8 + 128) / 256 + bx
             let draw_y = baseline_y - by
-            for py in 0..gh {
-                let ty = draw_y + py
-                if ty >= 0 && ty < height {
-                    let row = ty.to_u64() * row_stride + 1
-                    let py_base = py * gw
-                    for px_i in 0..gw {
-                        let tx = draw_x + px_i
-                        if tx >= 0 && tx < width {
-                            let lin = (py_base + px_i).to_u64()
-                            let byte_v = atlas[pix_off + (lin >> 1)]
-                            let a4 = if (lin & 1) == 0 {
-                                (byte_v >> 4u8) & 0x0Fu8
-                            } else {
-                                byte_v & 0x0Fu8
-                            }
-                            if a4 > 0u8 {
-                                raw[row + tx.to_u64()] = (ramp_base + a4.to_u32()).to_u8()
-                            }
-                        }
-                    }
-                }
-            }
+            blit_glyph_rgb(mut raw, width, height, atlas, go, draw_x, draw_y, fr, fg, fb, fa)
+            rd_u16_le(atlas, go + 12).to_i64()
+        } else {
+            let fo = font_entry_off(atlas, slot)
+            rd_u16_le(atlas, fo + 8).to_i64()
         }
         continue(next, pen_q8 + adv_q4 * 16 + ls_q8)
     }
+
+    if with_ellipsis {
+        let ego = find_glyph_off(atlas, slot, ELLIPSIS_CP)
+        if ego != 0 {
+            let bx = rd_i8(atlas, ego + 10)
+            let by = rd_i8(atlas, ego + 11)
+            let draw_x = (end_pen + 128) / 256 + bx
+            let draw_y = baseline_y - by
+            blit_glyph_rgb(mut raw, width, height, atlas, ego, draw_x, draw_y, fr, fg, fb, fa)
+        }
+    }
 }
 
+// Compute next wrapped line supporting explicit `\n` (0x0A), `\r\n`, ASCII spaces,
+// and hard-breaks when a single word exceeds `max_w`.
+// Returns `(line_end, next_pos, hit_newline)`.
 @overflow(wrap)
 fn next_wrapped_line(
     atlas: [u8],
@@ -410,25 +743,31 @@ fn next_wrapped_line(
     max_w: i64,
     upper: bool,
     extra_ls_q8: i64,
-) -> (u64, u64) {
-    let base_ls_q8 = rd_i16_le(atlas, font_off(slot) + 10)
+) -> (u64, u64, bool) {
+    let base_ls_q8 = font_base_ls_q8(atlas, slot)
     let ls_q8 = if extra_ls_q8 != 0 { extra_ls_q8 } else { base_ls_q8 }
-    let max_q8 = max_w * 256
+    let max_q8 = if max_w > 0 { max_w * 256 } else { 1073741824 }
     loop (pos: u64 = start, pen_q8: i64 = 0, last_space: u64 = 0, last_space_next: u64 = 0) {
         if pos >= end {
-            break (end, end)
+            break (end, end, false)
         }
         let b = data[pos]
-        let (gi, next) = next_glyph(data, pos, end, upper)
-        let go = glyph_off(atlas, slot, gi)
-        let adv_q4 = rd_u16_le(atlas, go + 8).to_i64()
-        let next_pen = pen_q8 + adv_q4 * 16 + ls_q8
+        if b == 0x0Au8 {
+            break (pos, pos + 1, true)
+        }
+        if b == 0x0Du8 {
+            let next = if pos + 1 < end && data[pos + 1] == 0x0Au8 { pos + 2 } else { pos + 1 }
+            break (pos, next, true)
+        }
+        let (cp, next) = next_codepoint(data, pos, end, upper)
+        let adv_q4 = glyph_adv_q4(atlas, slot, cp)
+        let next_pen = pen_q8 + adv_q4 * 16 + (if next < end { ls_q8 } else { 0 })
 
-        if next_pen > max_q8 && pos > start {
+        if next_pen > max_q8 && pos > start && b != 0x20u8 {
             if last_space > start {
-                break (last_space, last_space_next)
+                break (last_space, last_space_next, false)
             } else {
-                break (pos, pos)
+                break (pos, pos, false)
             }
         }
 
@@ -440,7 +779,9 @@ fn next_wrapped_line(
     }
 }
 
-fn count_wrapped_lines(
+// Measure wrapped text: returns `(line_count, max_line_px, overflowed_max_lines)`.
+@overflow(wrap)
+fn measure_wrapped_text(
     atlas: [u8],
     slot: u64,
     data: [u8],
@@ -450,206 +791,338 @@ fn count_wrapped_lines(
     max_lines: u64,
     upper: bool,
     extra_ls_q8: i64,
-) -> u64 {
-    if start >= end || max_lines == 0 {
-        return 0
+) -> (u64, i64, bool) {
+    if start >= end {
+        return (0, 0, false)
     }
-    loop (pos: u64 = start, lines: u64 = 0) {
-        if pos >= end || lines >= max_lines {
-            break lines
+    let limit = if max_lines == 0 { 64 } else { max_lines }
+    loop (pos: u64 = start, lines: u64 = 0, widest: i64 = 0) {
+        if pos >= end {
+            break (lines, widest, false)
         }
-        let (_le, next) = next_wrapped_line(atlas, slot, data, pos, end, max_w, upper, extra_ls_q8)
-        continue(next, lines + 1)
+        if lines >= limit {
+            break (lines, widest, true)
+        }
+        let (line_end, next, _nl) = next_wrapped_line(atlas, slot, data, pos, end, max_w, upper, extra_ls_q8)
+        let lw = measure_span_px(atlas, slot, data, pos, line_end, upper, extra_ls_q8)
+        let nw = if lw > widest { lw } else { widest }
+        continue(next, lines + 1, nw)
     }
 }
 
-fn draw_wrapped_lines(
+// Blit straight RGBA8 sprite with optional nearest-neighbor scaling, rounded-rect/circle SDF clip, and opacity.
+@overflow(wrap)
+fn blit_rgba_sprite(
     mut raw: [u8],
     width: i64,
     height: i64,
-    row_stride: u64,
-    atlas: [u8],
-    slot: u64,
-    data: [u8],
-    start: u64,
-    end: u64,
-    anchor_x: i64,
-    align: u8,
-    top_y: i64,
-    max_w: i64,
-    max_lines: u64,
-    ramp_base: u32,
-    upper: bool,
-    extra_ls_q8: i64,
-) -> i64 {
-    if start >= end || max_lines == 0 {
-        return top_y
+    src: [u8],
+    src_off: u64,
+    sw: i64,
+    sh: i64,
+    dx: i64,
+    dy: i64,
+    dw: i64,
+    dh: i64,
+    radius_in: i64,
+    opacity: u64,
+) {
+    if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || opacity == 0 {
+        return
     }
-    let line_h = rd_u16_le(atlas, font_off(slot) + 2).to_i64()
-    let ascent = rd_i16_le(atlas, font_off(slot) + 4)
-    let baseline_off = (line_h + ascent) / 2 - 2
-    loop (pos: u64 = start, lines: u64 = 0, y: i64 = top_y) {
-        if pos >= end || lines >= max_lines {
-            break y
+    let max_r = (if dw < dh { dw } else { dh }) / 2
+    let radius = if radius_in > max_r { max_r } else if radius_in < 0 { 0 } else { radius_in }
+    let row_bytes = width.to_u64() * 3
+
+    let cy0 = if dy < 0 { 0 } else { dy }
+    let cy1 = if dy + dh > height { height } else { dy + dh }
+    let cx0 = if dx < 0 { 0 } else { dx }
+    let cx1 = if dx + dw > width { width } else { dx + dw }
+
+    let r_outer = radius * 256
+    let outer_hi = (r_outer + 128) * (r_outer + 128)
+    let outer_lo = (r_outer - 128) * (r_outer - 128)
+    let outer_span = outer_hi - outer_lo
+
+    for y in cy0..cy1 {
+        let ly = y - dy
+        let sy = (ly * sh) / dh
+        let srow = src_off + (sy * sw).to_u64() * 4
+        let drow = y.to_u64() * row_bytes
+
+        let dy_top = radius - 1 - ly
+        let dy_bot = ly - (dh - radius)
+        let rdy = if dy_top > 0 { dy_top } else if dy_bot > 0 { dy_bot } else { 0 }
+        let rdy2 = (rdy * 256) * (rdy * 256)
+
+        for x in cx0..cx1 {
+            let lx = x - dx
+            let mask_cov = if radius == 0 || rdy == 0 {
+                255u64
+            } else {
+                let dx_l = radius - 1 - lx
+                let dx_r = lx - (dw - radius)
+                let rdx = if dx_l > 0 { dx_l } else if dx_r > 0 { dx_r } else { 0 }
+                if rdx == 0 {
+                    255u64
+                } else {
+                    let d2 = rdx * rdx * 65536 + rdy2
+                    if d2 >= outer_hi {
+                        0u64
+                    } else if d2 <= outer_lo {
+                        255u64
+                    } else if outer_span > 0 {
+                        (((outer_hi - d2) * 255) / outer_span).to_u64()
+                    } else {
+                        255u64
+                    }
+                }
+            }
+            if mask_cov > 0 {
+                let sx = (lx * sw) / dw
+                let sp = srow + sx.to_u64() * 4
+                let sa = mul255(mul255(src[sp + 3].to_u64(), opacity), mask_cov)
+                if sa > 0 {
+                    blend_px(
+                        mut raw,
+                        drow + x.to_u64() * 3,
+                        src[sp].to_u64(),
+                        src[sp + 1].to_u64(),
+                        src[sp + 2].to_u64(),
+                        sa,
+                    )
+                }
+            }
         }
-        let (line_end, next) = next_wrapped_line(atlas, slot, data, pos, end, max_w, upper, extra_ls_q8)
-        let draw_x = if align == 0u8 {
-            anchor_x
-        } else {
-            let lw = measure_span_px(atlas, slot, data, pos, line_end, upper, extra_ls_q8)
-            if align == 1u8 { anchor_x - lw / 2 } else { anchor_x - lw }
-        }
-        blit_span(mut raw, width, height, row_stride, atlas, slot, data, pos, line_end, draw_x, y + baseline_off, ramp_base, upper, extra_ls_q8)
-        continue(next, lines + 1, y + line_h)
     }
 }
 
 // ---------------------------------------------------------------------------
-// Payload & manifest helpers
+// Manifest / Payload / Scratch Helpers
 // ---------------------------------------------------------------------------
 
-// Locate the (start, end) byte span of payload field `target_idx`.
-fn payload_field(payload: [u8], target_idx: u64) -> (u64, u64) {
-    if payload.len() < 2 {
-        return (0, 0)
-    }
-    let count = payload[1].to_u64()
-    if target_idx >= count {
-        return (0, 0)
-    }
-    loop (i: u64 = 0, pos: u64 = 2) {
-        if pos + 2 > payload.len() {
-            break (0, 0)
-        }
-        let flen = rd_u16_le(payload, pos).to_u64()
-        let start = pos + 2
-        let end = if start + flen <= payload.len() { start + flen } else { payload.len() }
-        if i == target_idx {
-            break (start, end)
-        }
-        continue(i + 1, end)
-    }
+fn node_off(nodes_base: u64, ni: u64) -> u64 {
+    nodes_base + ni * NODE_STRIDE
 }
 
-// Pick the effective font slot based on `alt_len_1`/`alt_len_2` thresholds.
-fn resolve_font_slot(manifest: [u8], so: u64, byte_len: u64) -> u64 {
-    let base = manifest[so + 5].to_u64()
-    let alt1 = manifest[so + 28]
-    let alt2 = manifest[so + 29]
-    let len1 = manifest[so + 30].to_u64()
-    let len2 = manifest[so + 31].to_u64()
-    if alt2 != 0xFFu8 && byte_len > len2 {
-        alt2.to_u64()
-    } else if alt1 != 0xFFu8 && byte_len > len1 {
-        alt1.to_u64()
-    } else {
-        base
-    }
+fn lay_get(scratch: [u32], ni: u64, field: u64) -> i64 {
+    u32_to_i64(scratch[ni * LAY_STRIDE + field])
 }
 
-// Find next item separated by ASCII Unit Separator (0x1F) inside `data[start..end]`.
+fn lay_set(mut scratch: [u32], ni: u64, field: u64, val: i64) {
+    scratch[ni * LAY_STRIDE + field] = val.to_u32()
+}
+
+fn sty_get(scratch: [u32], sty_base: u64, ni: u64, field: u64) -> u32 {
+    scratch[sty_base + ni * STY_STRIDE + field]
+}
+
+fn sty_set(mut scratch: [u32], sty_base: u64, ni: u64, field: u64, val: u32) {
+    scratch[sty_base + ni * STY_STRIDE + field] = val
+}
+
 fn next_list_item(data: [u8], pos: u64, end: u64) -> (u64, u64, u64) {
-    let sep_pos = loop (p: u64 = pos) {
-        if p >= end || data[p] == 0x1Fu8 {
+    let sep = loop (p: u64 = pos) {
+        if p >= end || data[p] == LIST_SEP {
             break p
         }
         continue(p + 1)
     }
-    let next = if sep_pos < end { sep_pos + 1 } else { end }
-    (pos, sep_pos, next)
+    let next = if sep < end { sep + 1 } else { end }
+    (pos, sep, next)
 }
 
-// Compute the rendered height of a single slot for vertical flow groups.
-fn measure_slot_height(manifest: [u8], atlas: [u8], payload: [u8], slot_idx: u64, slots_base: u64) -> (bool, i64, i64) {
-    let so = slots_base + slot_idx * SLOT_STRIDE
-    let kind = manifest[so]
-    let flags = manifest[so + 1]
-    let hide_empty = (flags & FLAG_HIDE_IF_EMPTY) != 0u8
-    let upper = (flags & FLAG_UPPERCASE) != 0u8
-    let max_lines = manifest[so + 3].to_u64()
-    let max_w = rd_i16_le(manifest, so + 16)
-    let h_cfg = rd_i16_le(manifest, so + 18)
-    let gap = rd_i16_le(manifest, so + 22)
-    let ls_q8 = rd_i16_le(manifest, so + 24)
-
-    let (s, e) = payload_field(payload, slot_idx)
-    if hide_empty && e <= s {
-        return (false, 0, 0)
-    }
-
-    if kind == KIND_TEXT {
-        let fslot = resolve_font_slot(manifest, so, e - s)
-        let lines = count_wrapped_lines(atlas, fslot, payload, s, e, max_w, max_lines, upper, ls_q8)
-        if lines == 0 {
-            (false, 0, 0)
-        } else {
-            let lh = rd_u16_le(atlas, font_off(fslot) + 2).to_i64()
-            (true, lines.to_i64() * lh, gap)
+fn count_nonempty_list_items(data: [u8], start: u64, end: u64) -> u64 {
+    loop (pos: u64 = start, cnt: u64 = 0) {
+        if pos >= end {
+            break cnt
         }
+        let (is, ie, next) = next_list_item(data, pos, end)
+        if ie > is {
+            continue(next, cnt + 1)
+        } else {
+            continue(next, cnt)
+        }
+    }
+}
+
+// Get text slice from either manifest static string table OR payload slot.
+fn resolve_text_source(
+    manifest: [u8],
+    no: u64,
+    str_table_off: u64,
+    payload: [u8],
+    scratch: [u32],
+    slt_base: u64,
+) -> (bool, u64, u64) {
+    let flags = manifest[no + 1]
+    if (flags & FLAG_STATIC_TEXT) != 0u8 {
+        let s_off = str_table_off + rd_u16_le(manifest, no + 56).to_u64()
+        let s_len = rd_u16_le(manifest, no + 58).to_u64()
+        let s_end = if s_off + s_len <= manifest.len() { s_off + s_len } else { manifest.len() }
+        (true, s_off, s_end)
     } else {
-        (true, h_cfg, gap)
+        let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
+        if slot_idx == NONE_U16 {
+            return (false, 0, 0)
+        }
+        let off = scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()
+        let len = scratch[slt_base + slot_idx * SLT_STRIDE + 2].to_u64()
+        let end = if off + len <= payload.len() { off + len } else { payload.len() }
+        (false, off, end)
+    }
+}
+
+// Choose effective font slot using width/line overflow stepping (when XFLAG_WIDTH_STEP set)
+// or byte-length fallback.
+@overflow(wrap)
+fn resolve_node_font(
+    manifest: [u8],
+    no: u64,
+    atlas: [u8],
+    data: [u8],
+    start: u64,
+    end: u64,
+    avail_w: i64,
+    max_lines: u64,
+    upper: bool,
+    ls_q8: i64,
+) -> u64 {
+    let f0 = rd_u16_le(manifest, no + 14).to_u64()
+    let alt1 = manifest[no + 49]
+    let alt2 = manifest[no + 50]
+    if alt1 == NONE_U8 && alt2 == NONE_U8 {
+        return f0
+    }
+    let xflags = rd_u16_le(manifest, no + 62)
+    if (xflags & XFLAG_WIDTH_STEP) != 0u32 && avail_w > 0 {
+        let (_l0, w0, ov0) = measure_wrapped_text(atlas, f0, data, start, end, avail_w, max_lines, upper, ls_q8)
+        let fits0 = !ov0 && (max_lines != 1 || w0 <= avail_w)
+        if fits0 {
+            return f0
+        }
+        if alt1 != NONE_U8 {
+            let f1 = alt1.to_u64()
+            let (_l1, w1, ov1) = measure_wrapped_text(atlas, f1, data, start, end, avail_w, max_lines, upper, ls_q8)
+            let fits1 = !ov1 && (max_lines != 1 || w1 <= avail_w)
+            if fits1 || alt2 == NONE_U8 {
+                return f1
+            }
+        }
+        if alt2 != NONE_U8 {
+            return alt2.to_u64()
+        }
+        f0
+    } else {
+        // Fallback: byte length thresholds encoded in static_str_off/len? No, just step by overflow if avail_w > 0.
+        f0
+    }
+}
+
+// Compute pill-list wrapped dimensions `(total_w, total_h, pill_h)`.
+@overflow(wrap)
+fn measure_pill_list(
+    manifest: [u8],
+    no: u64,
+    atlas: [u8],
+    payload: [u8],
+    start: u64,
+    end: u64,
+    avail_w: i64,
+) -> (i64, i64, i64) {
+    let flags = manifest[no + 1]
+    let upper = (flags & FLAG_UPPERCASE) != 0u8
+    let wrap = (flags & FLAG_FLEX_WRAP) != 0u8
+    let fslot = rd_u16_le(manifest, no + 14).to_u64()
+    let pad_top = manifest[no + 28].to_i64()
+    let pad_right = manifest[no + 29].to_i64()
+    let pad_bottom = manifest[no + 30].to_i64()
+    let pad_left = manifest[no + 31].to_i64()
+    let gap_x = manifest[no + 32].to_i64()
+    let gap_y = manifest[no + 33].to_i64()
+    let ls_q8 = rd_i16_le(manifest, no + 52)
+    let explicit_h = rd_i16_le(manifest, no + 22)
+    let lh = font_line_h(atlas, fslot)
+    let pill_h = if explicit_h > 0 { explicit_h } else { lh + pad_top + pad_bottom }
+
+    if start >= end {
+        return (0, 0, pill_h)
+    }
+
+    let (max_row_w, total_rows, any) = loop (
+        pos: u64 = start,
+        cur_w: i64 = 0,
+        best_w: i64 = 0,
+        rows: i64 = 0,
+        seen: bool = false,
+    ) {
+        if pos >= end {
+            let bw = if cur_w > best_w { cur_w } else { best_w }
+            break (bw, rows, seen)
+        }
+        let (is, ie, next) = next_list_item(payload, pos, end)
+        if ie > is {
+            let tw = measure_span_px(atlas, fslot, payload, is, ie, upper, ls_q8)
+            let pw = tw + pad_left + pad_right
+            if !seen {
+                continue(next, pw, pw, 1, true)
+            } else {
+                let cand = cur_w + gap_x + pw
+                if wrap && avail_w > 0 && cand > avail_w {
+                    let bw = if cur_w > best_w { cur_w } else { best_w }
+                    continue(next, pw, bw, rows + 1, true)
+                } else if !wrap && avail_w > 0 && cand > avail_w {
+                    let bw = if cur_w > best_w { cur_w } else { best_w }
+                    break (bw, rows, true)
+                } else {
+                    continue(next, cand, best_w, rows, true)
+                }
+            }
+        } else {
+            continue(next, cur_w, best_w, rows, seen)
+        }
+    }
+
+    if !any {
+        return (0, 0, pill_h)
+    }
+    let total_h = total_rows * pill_h + (total_rows - 1) * gap_y
+    (max_row_w, total_h, pill_h)
+}
+
+// ---------------------------------------------------------------------------
+// Dirty-Band Marking & Fast Static Restore
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn mark_dirty_bands(
+    mut scratch: [u32],
+    dirty_base: u64,
+    band_count: u64,
+    band_h: i64,
+    y0: i64,
+    h: i64,
+    canvas_h: i64,
+) {
+    if h <= 0 || band_h <= 0 {
+        return
+    }
+    let cy0 = if y0 - 2 < 0 { 0 } else { y0 - 2 }
+    let cy1 = if y0 + h + 2 > canvas_h { canvas_h } else { y0 + h + 2 }
+    if cy1 <= cy0 {
+        return
+    }
+    let b0 = (cy0 / band_h).to_u64()
+    let b1 = ((cy1 - 1) / band_h).to_u64()
+    let end = if b1 < band_count { b1 } else { band_count - 1 }
+    for b in b0..=end {
+        scratch[dirty_base + b] = 1u32
     }
 }
 
 // ---------------------------------------------------------------------------
-// PNG framing + Fixed-Huffman LZ77 deflate
+// Fast Fixed-Huffman LZ77 Deflate with Byte-Aligned Sync Flush (Per Dirty Band)
 // ---------------------------------------------------------------------------
-
-fn write_png_header(mut out: [u8], width: u32, height: u32, palette: [u8], crc_table: [u32]) -> u64 {
-    out[0] = 0x89u8
-    out[1] = 0x50u8
-    out[2] = 0x4Eu8
-    out[3] = 0x47u8
-    out[4] = 0x0Du8
-    out[5] = 0x0Au8
-    out[6] = 0x1Au8
-    out[7] = 0x0Au8
-    let p: u64 = 8
-
-    let p = put_u32_be(mut out, p, 13u32)
-    let ihdr_type = p
-    out[p] = 0x49u8
-    out[p + 1] = 0x48u8
-    out[p + 2] = 0x44u8
-    out[p + 3] = 0x52u8
-    let p = p + 4
-    let p = put_u32_be(mut out, p, width)
-    let p = put_u32_be(mut out, p, height)
-    out[p] = 8u8
-    out[p + 1] = 3u8
-    out[p + 2] = 0u8
-    out[p + 3] = 0u8
-    out[p + 4] = 0u8
-    let p = p + 5
-    let ihdr_crc = crc32_chunk(crc_table, out, ihdr_type, p)
-    let p = put_u32_be(mut out, p, ihdr_crc)
-
-    let p = put_u32_be(mut out, p, PALETTE_LEN.to_u32())
-    let plte_type = p
-    out[p] = 0x50u8
-    out[p + 1] = 0x4Cu8
-    out[p + 2] = 0x54u8
-    out[p + 3] = 0x45u8
-    let p = p + 4
-    for i in 0u64..PALETTE_LEN {
-        out[p + i] = palette[i]
-    }
-    let p = p + PALETTE_LEN
-    let plte_crc = crc32_chunk(crc_table, out, plte_type, p)
-    put_u32_be(mut out, p, plte_crc)
-}
-
-fn write_iend(mut out: [u8], pos: u64, crc_table: [u32]) -> u64 {
-    let p = put_u32_be(mut out, pos, 0u32)
-    let iend_type = p
-    out[p] = 0x49u8
-    out[p + 1] = 0x45u8
-    out[p + 2] = 0x4Eu8
-    out[p + 3] = 0x44u8
-    let p = p + 4
-    let iend_crc = crc32_chunk(crc_table, out, iend_type, p)
-    put_u32_be(mut out, p, iend_crc)
-}
 
 @overflow(wrap)
 fn bit_rev(code: u32, nbits: u32) -> u32 {
@@ -669,7 +1142,7 @@ fn put_bits(mut out: [u8], wp: u64, buf: u64, cnt: u32, val: u32, nbits: u32) ->
         if cc < 8u32 {
             break (p, bb, cc)
         }
-        out[p] = (bb & 0xffu64).to_u8()
+        out[p] = (bb & 0xFFu64).to_u8()
         continue(p + 1, bb >> 8u64, cc - 8u32)
     }
 }
@@ -776,72 +1249,62 @@ fn match_len(data: [u8], a: u64, b: u64, max_len: u64) -> u64 {
     }
 }
 
-fn encode_png_deflate(
-    raw: [u8],
-    width: u32,
-    height: u32,
+// Encode one self-contained dirty band using fast LZ77 fixed-Huffman deflate,
+// ending byte-aligned with an empty stored sync-flush block (`00 00 FF FF`).
+// Note: window stays strictly inside `band_buf[0..band_len]` (zero cross-band refs).
+@overflow(wrap)
+fn deflate_band_sync_flush(
+    band_buf: [u8],
+    band_len: u64,
     row_stride: u64,
-    raw_len: u64,
-    palette: [u8],
     mut out: [u8],
-    crc_table: [u32],
+    out_pos: u64,
     mut hash: [u32],
-) -> u32 {
+    use_sub_filter: bool,
+) -> u64 {
     for i in 0u64..HASH_SIZE {
         hash[i] = 0xFFFFFFFFu32
     }
 
-    let p = write_png_header(mut out, width, height, palette, crc_table)
-
-    let idat_len_pos = p
-    let p = p + 4
-    let idat_type = p
-    out[p] = 0x49u8
-    out[p + 1] = 0x44u8
-    out[p + 2] = 0x41u8
-    out[p + 3] = 0x54u8
-    let p = p + 4
-    let z_start = p
-
-    out[p] = 0x78u8
-    out[p + 1] = 0x01u8
-    let p = p + 2
-
-    let (wp0, buf0, cnt0) = put_bits(mut out, p, 0u64, 0u32, 3u32, 3u32)
+    // BFINAL=0, BTYPE=01 (fixed Huffman) => 0b010 = 2u32
+    let (wp0, buf0, cnt0) = put_bits(mut out, out_pos, 0u64, 0u32, 2u32, 3u32)
 
     let (wp_end, buf_end, cnt_end) = loop (pos: u64 = 0, wp: u64 = wp0, buf: u64 = buf0, cnt: u32 = cnt0) {
-        if pos >= raw_len {
+        if pos >= band_len {
             break (wp, buf, cnt)
         }
-        let rem = raw_len - pos
+        let rem = band_len - pos
         let max_l = if rem < MAX_MATCH { rem } else { MAX_MATCH }
 
         let (best_len, best_dist): (u64, u64) = if max_l >= 3 {
-            let v_len = if pos >= row_stride {
-                match_len(raw, pos - row_stride, pos, max_l)
+            // 1. Check previous row (vertical run)
+            let v_len = if pos >= row_stride && row_stride <= WINDOW_SIZE {
+                match_len(band_buf, pos - row_stride, pos, max_l)
             } else {
                 0
             }
             if v_len >= MAX_MATCH {
                 (v_len, row_stride)
             } else {
-                let r_len = if pos >= 1 {
-                    match_len(raw, pos - 1, pos, max_l)
+                // 2. Check dist=3 (solid RGB pixel run in None filter) or dist=1 (Sub filter zeros)
+                let p_dist: u64 = if use_sub_filter { 1 } else { 3 }
+                let p_len = if pos >= p_dist {
+                    match_len(band_buf, pos - p_dist, pos, max_l)
                 } else {
                     0
                 }
-                let (bl0, bd0) = if r_len > v_len { (r_len, 1u64) } else { (v_len, row_stride) }
+                let (bl0, bd0) = if p_len > v_len { (p_len, p_dist) } else { (v_len, row_stride) }
                 if bl0 >= 64 || max_l < 4 {
                     (bl0, bd0)
                 } else {
-                    let h = hash4(raw, pos)
+                    let h = hash4(band_buf, pos)
                     let prev = hash[h]
                     hash[h] = pos.to_u32()
                     if prev != 0xFFFFFFFFu32 {
                         let prev_u64 = prev.to_u64()
                         let dist = pos - prev_u64
                         if dist > 0 && dist <= WINDOW_SIZE {
-                            let h_len = match_len(raw, prev_u64, pos, max_l)
+                            let h_len = match_len(band_buf, prev_u64, pos, max_l)
                             if h_len > bl0 {
                                 (h_len, dist)
                             } else {
@@ -864,21 +1327,954 @@ fn encode_png_deflate(
             let (wp2, buf2, cnt2) = emit_fixed_dist(mut out, wp1, buf1, cnt1, best_dist.to_u32())
             continue(pos + best_len, wp2, buf2, cnt2)
         } else {
-            let (wp1, buf1, cnt1) = emit_fixed_lit(mut out, wp, buf, cnt, raw[pos].to_u32())
+            let (wp1, buf1, cnt1) = emit_fixed_lit(mut out, wp, buf, cnt, band_buf[pos].to_u32())
             continue(pos + 1, wp1, buf1, cnt1)
         }
     }
 
+    // End of fixed-Huffman block (EOB = 256)
     let (wp_eob, buf_eob, cnt_eob) = emit_fixed_lit(mut out, wp_end, buf_end, cnt_end, 256u32)
-    let p = if cnt_eob > 0u32 {
-        out[wp_eob] = (buf_eob & 0xffu64).to_u8()
-        wp_eob + 1
+    // Non-final empty stored sync-flush block: 3 bits 0b000, pad to byte boundary, 00 00 FF FF
+    let (wp_s, buf_s, cnt_s) = put_bits(mut out, wp_eob, buf_eob, cnt_eob, 0u32, 3u32)
+    let wp_al = if cnt_s > 0u32 {
+        out[wp_s] = (buf_s & 0xFFu64).to_u8()
+        wp_s + 1
     } else {
-        wp_eob
+        wp_s
+    }
+    out[wp_al] = 0x00u8
+    out[wp_al + 1] = 0x00u8
+    out[wp_al + 2] = 0xFFu8
+    out[wp_al + 3] = 0xFFu8
+    wp_al + 4
+}
+
+// ---------------------------------------------------------------------------
+// PNG Header & Footer (24-bit RGB Truecolor)
+// ---------------------------------------------------------------------------
+
+fn write_png_header_rgb(mut out: [u8], width: u32, height: u32, crc_table: [u32]) -> u64 {
+    out[0] = 0x89u8
+    out[1] = 0x50u8
+    out[2] = 0x4Eu8
+    out[3] = 0x47u8
+    out[4] = 0x0Du8
+    out[5] = 0x0Au8
+    out[6] = 0x1Au8
+    out[7] = 0x0Au8
+    let p = put_u32_be(mut out, 8, 13u32)
+    let ihdr_type = p
+    out[p] = 0x49u8     // I
+    out[p + 1] = 0x48u8 // H
+    out[p + 2] = 0x44u8 // D
+    out[p + 3] = 0x52u8 // R
+    let p = p + 4
+    let p = put_u32_be(mut out, p, width)
+    let p = put_u32_be(mut out, p, height)
+    out[p] = 8u8     // bit depth 8
+    out[p + 1] = 2u8 // color type 2 (RGB truecolor)
+    out[p + 2] = 0u8 // compression 0
+    out[p + 3] = 0u8 // filter 0
+    out[p + 4] = 0u8 // interlace 0
+    let p = p + 5
+    let crc = crc32_chunk(crc_table, out, ihdr_type, p)
+    put_u32_be(mut out, p, crc)
+}
+
+fn write_iend(mut out: [u8], pos: u64, crc_table: [u32]) -> u64 {
+    let p = put_u32_be(mut out, pos, 0u32)
+    let iend_type = p
+    out[p] = 0x49u8     // I
+    out[p + 1] = 0x45u8 // E
+    out[p + 2] = 0x4Eu8 // N
+    out[p + 3] = 0x44u8 // D
+    let p = p + 4
+    let crc = crc32_chunk(crc_table, out, iend_type, p)
+    put_u32_be(mut out, p, crc)
+}
+
+// ---------------------------------------------------------------------------
+// Exported Main Entrypoint: og_render
+// ---------------------------------------------------------------------------
+
+@export("og_render")
+@overflow(wrap)
+pub fn og_render(
+    mut raw: [u8],
+    template: [u8],
+    atlas: [u8],
+    manifest: [u8],
+    payload: [u8],
+    mut out: [u8],
+    crc_table: [u32],
+    mut hash: [u32],
+    mut scratch: [u32],
+    mut band_buf: [u8],
+) -> u32 {
+    // Validate headers & magics
+    if template.len() < TPL_HDR_SIZE || atlas.len() < ATLAS_HDR_SIZE
+        || manifest.len() < MANIFEST_HDR_SIZE || payload.len() < PAYLOAD_HDR_SIZE
+        || crc_table.len() < 256 || hash.len() < HASH_SIZE {
+        return 0u32
+    }
+    if rd_u32_le(template, 0) != TPL_MAGIC
+        || rd_u32_le(atlas, 0) != ATLAS_MAGIC
+        || rd_u32_le(manifest, 0) != MANIFEST_MAGIC
+        || rd_u32_le(payload, 0) != PAYLOAD_MAGIC {
+        return 0u32
     }
 
-    let adler = adler32_bytes(raw, raw_len)
-    let p = put_u32_be(mut out, p, adler)
+    let width_u32 = rd_u16_le(manifest, 8)
+    let height_u32 = rd_u16_le(manifest, 10)
+    let width = width_u32.to_i64()
+    let height = height_u32.to_i64()
+    let row_bytes = width_u32.to_u64() * 3
+    let raw_len = height_u32.to_u64() * row_bytes
+    let row_stride = row_bytes + 1
+
+    let band_h = rd_u16_le(template, 12).to_u64()
+    let band_count = rd_u16_le(template, 14).to_u64()
+    let tpl_raw_off = rd_u32_le(template, 16).to_u64()
+    let tpl_band_off = rd_u32_le(template, 20).to_u64()
+    let tpl_deflate_off = rd_u32_le(template, 24).to_u64()
+    let filter_mode = template[28]
+    let use_sub_filter = filter_mode == 1u8
+
+    let node_count = rd_u16_le(manifest, 12).to_u64()
+    let slot_count = rd_u16_le(manifest, 14).to_u64()
+    let debug_color = rd_u32_le(manifest, 20)
+    let nodes_base = rd_u32_le(manifest, 24).to_u64()
+    let str_table_off = nodes_base + node_count * NODE_STRIDE
+
+    let p_flags = payload[4]
+    let debug = (p_flags & PAYLOAD_DEBUG) != 0u8
+    let p_slot_count = rd_u16_le(payload, 6).to_u64()
+    let p_ovr_count = rd_u16_le(payload, 8).to_u64()
+
+    // Check buffer capacities
+    let sty_base = node_count * LAY_STRIDE
+    let dirty_base = sty_base + node_count * STY_STRIDE
+    let slt_base = dirty_base + band_count
+    let needed_scratch = slt_base + slot_count * SLT_STRIDE
+    if raw.len() < raw_len || band_buf.len() < band_h * row_stride
+        || template.len() < tpl_raw_off + raw_len
+        || manifest.len() < str_table_off
+        || scratch.len() < needed_scratch
+        || out.len() < raw_len + 8192 {
+        return 0u32
+    }
+
+    // -----------------------------------------------------------------------
+    // 0. Clear dirty flags & index payload slots in O(S)
+    // -----------------------------------------------------------------------
+    for b in 0u64..band_count {
+        scratch[dirty_base + b] = 0u32
+    }
+    for s in 0u64..slot_count {
+        let base = slt_base + s * SLT_STRIDE
+        scratch[base] = 0u32
+        scratch[base + 1] = 0u32
+        scratch[base + 2] = 0u32
+    }
+    let ovr_pos = loop (si: u64 = 0, pos: u64 = PAYLOAD_HDR_SIZE) {
+        if si >= p_slot_count || pos + 5 > payload.len() {
+            break pos
+        }
+        let kind = payload[pos]
+        let len = rd_u32_le(payload, pos + 1).to_u64()
+        let d_off = pos + 5
+        let d_end = if d_off + len <= payload.len() { d_off + len } else { payload.len() }
+        if si < slot_count {
+            let base = slt_base + si * SLT_STRIDE
+            scratch[base] = kind.to_u32()
+            scratch[base + 1] = d_off.to_u32()
+            scratch[base + 2] = (d_end - d_off).to_u32()
+        }
+        continue(si + 1, d_end)
+    }
+
+    // Initialize node styles from manifest defaults
+    for ni in 0u64..node_count {
+        let no = node_off(nodes_base, ni)
+        sty_set(mut scratch, sty_base, ni, 0, rd_u32_le(manifest, no + 36)) // fg
+        sty_set(mut scratch, sty_base, ni, 1, rd_u32_le(manifest, no + 40)) // bg
+        sty_set(mut scratch, sty_base, ni, 2, rd_u32_le(manifest, no + 44)) // border
+        // pack opacity (low 8 bits) | visible=1 (bit 8)
+        let op = manifest[no + 48].to_u32()
+        sty_set(mut scratch, sty_base, ni, 3, op | 0x100u32)
+        sty_set(mut scratch, sty_base, ni, 4, manifest[no + 51].to_u32()) // sprite_idx
+        lay_set(mut scratch, ni, 0, rd_i16_le(manifest, no + 16))
+        lay_set(mut scratch, ni, 1, rd_i16_le(manifest, no + 18))
+        lay_set(mut scratch, ni, 2, rd_i16_le(manifest, no + 20))
+        lay_set(mut scratch, ni, 3, rd_i16_le(manifest, no + 22))
+        lay_set(mut scratch, ni, 4, 1)
+        lay_set(mut scratch, ni, 5, rd_u16_le(manifest, no + 14).to_i64())
+        lay_set(mut scratch, ni, 6, 0)
+        lay_set(mut scratch, ni, 7, 0)
+    }
+
+    // Apply per-request style/visibility overrides from payload
+    for oi in 0u64..p_ovr_count {
+        let op = ovr_pos + oi * OVERRIDE_STRIDE
+        if op + OVERRIDE_STRIDE <= payload.len() {
+            let ni = rd_u16_le(payload, op).to_u64()
+            if ni < node_count {
+                let prop = payload[op + 2]
+                if prop == OVR_VISIBLE {
+                    let cur = sty_get(scratch, sty_base, ni, 3) & 0xFFu32
+                    let vis_bit = if payload[op + 3] != 0u8 { 0x100u32 } else { 0u32 }
+                    sty_set(mut scratch, sty_base, ni, 3, cur | vis_bit)
+                } else if prop == OVR_FG_RGBA {
+                    sty_set(mut scratch, sty_base, ni, 0, rd_u32_le(payload, op + 3))
+                } else if prop == OVR_BG_RGBA {
+                    sty_set(mut scratch, sty_base, ni, 1, rd_u32_le(payload, op + 3))
+                } else if prop == OVR_BORDER_RGBA {
+                    sty_set(mut scratch, sty_base, ni, 2, rd_u32_le(payload, op + 3))
+                } else if prop == OVR_OPACITY {
+                    let cur = sty_get(scratch, sty_base, ni, 3) & 0x100u32
+                    sty_set(mut scratch, sty_base, ni, 3, cur | payload[op + 3].to_u32())
+                } else if prop == OVR_SPRITE {
+                    sty_set(mut scratch, sty_base, ni, 4, rd_u16_le(payload, op + 3))
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 1. Pass 1 — Bottom-Up Intrinsic Measure (reverse pre-order, 0 recursion)
+    // -----------------------------------------------------------------------
+    let _ = loop (rev: u64 = 0) {
+        if rev >= node_count {
+            break 0i64
+        }
+        let ni = node_count - 1 - rev
+        let no = node_off(nodes_base, ni)
+        let kind = manifest[no]
+        let flags = manifest[no + 1]
+        let xflags = rd_u16_le(manifest, no + 62)
+        let op_vis = sty_get(scratch, sty_base, ni, 3)
+        let ovr_vis = (op_vis & 0x100u32) != 0u32
+        let hide_empty = (flags & FLAG_HIDE_IF_EMPTY) != 0u8 || (xflags & XFLAG_HIDE_FALSY) != 0u32
+        let upper = (flags & FLAG_UPPERCASE) != 0u8
+        let max_lines = manifest[no + 3].to_u64()
+        let exp_w = rd_i16_le(manifest, no + 20)
+        let exp_h = rd_i16_le(manifest, no + 22)
+        let max_w = rd_i16_le(manifest, no + 24)
+        let max_h = rd_i16_le(manifest, no + 26)
+        let pad_t = manifest[no + 28].to_i64()
+        let pad_r = manifest[no + 29].to_i64()
+        let pad_b = manifest[no + 30].to_i64()
+        let pad_l = manifest[no + 31].to_i64()
+        let gap_main = manifest[no + 32].to_i64()
+        let gap_cross = manifest[no + 33].to_i64()
+        let ls_q8 = rd_i16_le(manifest, no + 52)
+        let avail_box_w = if exp_w > 0 { exp_w } else if max_w > 0 { max_w } else { 0 }
+        let avail_inner_w = if avail_box_w > pad_l + pad_r { avail_box_w - pad_l - pad_r } else { 0 }
+
+        if !ovr_vis {
+            lay_set(mut scratch, ni, 2, 0)
+            lay_set(mut scratch, ni, 3, 0)
+            lay_set(mut scratch, ni, 4, 0)
+        } else if kind == NODE_TEXT {
+            let (is_static, s_off, s_end) = resolve_text_source(manifest, no, str_table_off, payload, scratch, slt_base)
+            if hide_empty && s_end <= s_off {
+                lay_set(mut scratch, ni, 2, 0)
+                lay_set(mut scratch, ni, 3, 0)
+                lay_set(mut scratch, ni, 4, 0)
+            } else {
+                let (lines, widest, fslot) = if is_static {
+                    let f = resolve_node_font(manifest, no, atlas, manifest, s_off, s_end, avail_inner_w, max_lines, upper, ls_q8)
+                    let (lc, wd, _ov) = measure_wrapped_text(atlas, f, manifest, s_off, s_end, avail_inner_w, max_lines, upper, ls_q8)
+                    (lc, wd, f)
+                } else {
+                    let f = resolve_node_font(manifest, no, atlas, payload, s_off, s_end, avail_inner_w, max_lines, upper, ls_q8)
+                    let (lc, wd, _ov) = measure_wrapped_text(atlas, f, payload, s_off, s_end, avail_inner_w, max_lines, upper, ls_q8)
+                    (lc, wd, f)
+                }
+                let lh = font_line_h(atlas, fslot)
+                let cw = widest + pad_l + pad_r
+                let ch = lines.to_i64() * lh + pad_t + pad_b
+                let fw = if exp_w > 0 { exp_w } else if max_w > 0 && cw > max_w { max_w } else { cw }
+                let fh = if exp_h > 0 { exp_h } else if max_h > 0 && ch > max_h { max_h } else { ch }
+                lay_set(mut scratch, ni, 2, fw)
+                lay_set(mut scratch, ni, 3, fh)
+                lay_set(mut scratch, ni, 4, if hide_empty && lines == 0 { 0 } else { 1 })
+                lay_set(mut scratch, ni, 5, fslot.to_i64())
+                lay_set(mut scratch, ni, 6, lines.to_i64())
+                lay_set(mut scratch, ni, 7, widest)
+            }
+        } else if kind == NODE_PILL_LIST {
+            let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
+            if slot_idx == NONE_U16 {
+                lay_set(mut scratch, ni, 4, 0)
+            } else {
+                let s_off = scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()
+                let s_len = scratch[slt_base + slot_idx * SLT_STRIDE + 2].to_u64()
+                let s_end = if s_off + s_len <= payload.len() { s_off + s_len } else { payload.len() }
+                let cnt = count_nonempty_list_items(payload, s_off, s_end)
+                if hide_empty && cnt == 0 {
+                    lay_set(mut scratch, ni, 2, 0)
+                    lay_set(mut scratch, ni, 3, 0)
+                    lay_set(mut scratch, ni, 4, 0)
+                } else {
+                    let (mw, mh, _ph) = measure_pill_list(manifest, no, atlas, payload, s_off, s_end, avail_box_w)
+                    let fw = if exp_w > 0 { exp_w } else if max_w > 0 && mw > max_w { max_w } else { mw }
+                    let fh = if max_h > 0 && mh > max_h { max_h } else { mh }
+                    lay_set(mut scratch, ni, 2, fw)
+                    lay_set(mut scratch, ni, 3, fh)
+                    lay_set(mut scratch, ni, 4, 1)
+                    lay_set(mut scratch, ni, 7, mw)
+                }
+            }
+        } else if kind == NODE_IMAGE {
+            let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
+            let spr_idx = sty_get(scratch, sty_base, ni, 4).to_u64()
+            let spr_cnt = rd_u16_le(atlas, 20).to_u64()
+            let mut_ok = if slot_idx != NONE_U16 {
+                let sk = scratch[slt_base + slot_idx * SLT_STRIDE]
+                let sl = scratch[slt_base + slot_idx * SLT_STRIDE + 2].to_u64()
+                if sk == PSLOT_RGBA.to_u32() && sl >= 4 {
+                    true
+                } else if sk == PSLOT_SPRITE.to_u32() && sl >= 2 {
+                    true
+                } else {
+                    spr_idx < spr_cnt
+                }
+            } else {
+                spr_idx < spr_cnt
+            }
+            if !mut_ok && hide_empty {
+                lay_set(mut scratch, ni, 2, 0)
+                lay_set(mut scratch, ni, 3, 0)
+                lay_set(mut scratch, ni, 4, 0)
+            } else {
+                let (nat_w, nat_h) = if slot_idx != NONE_U16 && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_RGBA.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 4u32 {
+                    let doff = scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()
+                    (rd_u16_le(payload, doff).to_i64(), rd_u16_le(payload, doff + 2).to_i64())
+                } else {
+                    let eff_spr = if slot_idx != NONE_U16 && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_SPRITE.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 2u32 {
+                        rd_u16_le(payload, scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()).to_u64()
+                    } else {
+                        spr_idx
+                    }
+                    if eff_spr < spr_cnt {
+                        let so = sprite_table_off(atlas) + eff_spr * SPRITE_ENTRY_SIZE
+                        (rd_u16_le(atlas, so + 8).to_i64(), rd_u16_le(atlas, so + 10).to_i64())
+                    } else {
+                        (0i64, 0i64)
+                    }
+                }
+                let fw = if exp_w > 0 { exp_w } else { nat_w }
+                let fh = if exp_h > 0 { exp_h } else { nat_h }
+                lay_set(mut scratch, ni, 2, fw)
+                lay_set(mut scratch, ni, 3, fh)
+                lay_set(mut scratch, ni, 4, if hide_empty && (fw == 0 || fh == 0) { 0 } else { 1 })
+            }
+        } else {
+            // NODE_BOX
+            let first = rd_u16_le(manifest, no + 10).to_u64()
+            let count = rd_u16_le(manifest, no + 12).to_u64()
+            let is_row = (flags & FLAG_FLEX_ROW) != 0u8
+            let is_wrap = (flags & FLAG_FLEX_WRAP) != 0u8
+
+            let (cw, ch, vis_kids): (i64, i64, i64) = if first == NONE_U16 || count == 0 {
+                (0i64, 0i64, 0i64)
+            } else if is_row && is_wrap && avail_inner_w > 0 {
+                // Row flex-wrap intrinsic measurement
+                loop (
+                    ci: u64 = 0,
+                    cur_w: i64 = 0,
+                    line_h: i64 = 0,
+                    best_w: i64 = 0,
+                    total_h: i64 = 0,
+                    vc: i64 = 0,
+                ) {
+                    if ci >= count {
+                        let bw = if cur_w > best_w { cur_w } else { best_w }
+                        let th = total_h + line_h
+                        break (bw, th, vc)
+                    }
+                    let kn = first + ci
+                    let kno = node_off(nodes_base, kn)
+                    let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+                    let k_vis = lay_get(scratch, kn, 4) != 0
+                    if !k_abs && k_vis {
+                        let kw = lay_get(scratch, kn, 2)
+                        let kh = lay_get(scratch, kn, 3)
+                        if cur_w == 0 {
+                            continue(ci + 1, kw, kh, best_w, total_h, vc + 1)
+                        } else if cur_w + gap_main + kw > avail_inner_w {
+                            let bw = if cur_w > best_w { cur_w } else { best_w }
+                            continue(ci + 1, kw, kh, bw, total_h + line_h + gap_cross, vc + 1)
+                        } else {
+                            let nlh = if kh > line_h { kh } else { line_h }
+                            continue(ci + 1, cur_w + gap_main + kw, nlh, best_w, total_h, vc + 1)
+                        }
+                    } else {
+                        continue(ci + 1, cur_w, line_h, best_w, total_h, vc)
+                    }
+                }
+            } else if is_row {
+                loop (ci: u64 = 0, sw: i64 = 0, mh: i64 = 0, vc: i64 = 0) {
+                    if ci >= count {
+                        let tw = if vc > 1 { sw + (vc - 1) * gap_main } else { sw }
+                        break (tw, mh, vc)
+                    }
+                    let kn = first + ci
+                    let kno = node_off(nodes_base, kn)
+                    let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+                    let k_vis = lay_get(scratch, kn, 4) != 0
+                    if !k_abs && k_vis {
+                        let kw = lay_get(scratch, kn, 2)
+                        let kh = lay_get(scratch, kn, 3)
+                        let nmh = if kh > mh { kh } else { mh }
+                        continue(ci + 1, sw + kw, nmh, vc + 1)
+                    } else {
+                        continue(ci + 1, sw, mh, vc)
+                    }
+                }
+            } else {
+                // Column
+                loop (ci: u64 = 0, mw: i64 = 0, sh: i64 = 0, vc: i64 = 0) {
+                    if ci >= count {
+                        let th = if vc > 1 { sh + (vc - 1) * gap_main } else { sh }
+                        break (mw, th, vc)
+                    }
+                    let kn = first + ci
+                    let kno = node_off(nodes_base, kn)
+                    let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+                    let k_vis = lay_get(scratch, kn, 4) != 0
+                    if !k_abs && k_vis {
+                        let kw = lay_get(scratch, kn, 2)
+                        let kh = lay_get(scratch, kn, 3)
+                        let nmw = if kw > mw { kw } else { mw }
+                        continue(ci + 1, nmw, sh + kh, vc + 1)
+                    } else {
+                        continue(ci + 1, mw, sh, vc)
+                    }
+                }
+            }
+
+            let has_paint = ((flags & FLAG_HAS_BG) != 0u8 && rgba_a(sty_get(scratch, sty_base, ni, 1)) > 0)
+                || ((flags & FLAG_HAS_BORDER) != 0u8 && manifest[no + 34] > 0u8 && rgba_a(sty_get(scratch, sty_base, ni, 2)) > 0)
+            if hide_empty && vis_kids == 0 && !has_paint {
+                lay_set(mut scratch, ni, 2, 0)
+                lay_set(mut scratch, ni, 3, 0)
+                lay_set(mut scratch, ni, 4, 0)
+            } else {
+                let tw = cw + pad_l + pad_r
+                let th = ch + pad_t + pad_b
+                let fw = if exp_w > 0 { exp_w } else if max_w > 0 && tw > max_w { max_w } else { tw }
+                let fh = if exp_h > 0 { exp_h } else if max_h > 0 && th > max_h { max_h } else { th }
+                lay_set(mut scratch, ni, 2, fw)
+                lay_set(mut scratch, ni, 3, fh)
+                lay_set(mut scratch, ni, 4, 1)
+            }
+        }
+        continue(rev + 1)
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. Pass 2 — Top-Down Arrange / Flex Distribution (pre-order, 0 recursion)
+    // -----------------------------------------------------------------------
+    // Root node (0) stretches to full canvas if width/height == 0
+    if node_count > 0 {
+        if lay_get(scratch, 0, 2) <= 0 {
+            lay_set(mut scratch, 0, 2, width)
+        }
+        if lay_get(scratch, 0, 3) <= 0 {
+            lay_set(mut scratch, 0, 3, height)
+        }
+    }
+
+    for ni in 0u64..node_count {
+        let no = node_off(nodes_base, ni)
+        if manifest[no] != NODE_BOX || lay_get(scratch, ni, 4) == 0 {
+            // Skip non-box or invisible nodes
+        } else {
+            let first = rd_u16_le(manifest, no + 10).to_u64()
+            let count = rd_u16_le(manifest, no + 12).to_u64()
+            if first != NONE_U16 && count > 0 {
+                let flags = manifest[no + 1]
+                let is_row = (flags & FLAG_FLEX_ROW) != 0u8
+                let is_wrap = (flags & FLAG_FLEX_WRAP) != 0u8
+                let align_items = manifest[no + 4]
+                let justify = manifest[no + 5]
+                let pad_t = manifest[no + 28].to_i64()
+                let pad_r = manifest[no + 29].to_i64()
+                let pad_b = manifest[no + 30].to_i64()
+                let pad_l = manifest[no + 31].to_i64()
+                let gap_main = manifest[no + 32].to_i64()
+                let gap_cross = manifest[no + 33].to_i64()
+
+                let px = lay_get(scratch, ni, 0)
+                let py = lay_get(scratch, ni, 1)
+                let pw = lay_get(scratch, ni, 2)
+                let ph = lay_get(scratch, ni, 3)
+                let ix = px + pad_l
+                let iy = py + pad_t
+                let iw = if pw > pad_l + pad_r { pw - pad_l - pad_r } else { 0 }
+                let ih = if ph > pad_t + pad_b { ph - pad_t - pad_b } else { 0 }
+
+                // Position absolute children relative to parent border-box
+                for ci in 0u64..count {
+                    let kn = first + ci
+                    let kno = node_off(nodes_base, kn)
+                    if (manifest[kno + 1] & FLAG_POS_ABS) != 0u8 {
+                        let ax = px + rd_i16_le(manifest, kno + 16)
+                        let ay = py + rd_i16_le(manifest, kno + 18)
+                        lay_set(mut scratch, kn, 0, ax)
+                        lay_set(mut scratch, kn, 1, ay)
+                    }
+                }
+
+                if is_row && is_wrap {
+                    // Row flex-wrap arrangement
+                    let _ = loop (
+                        ci: u64 = 0,
+                        cur_x: i64 = ix,
+                        cur_y: i64 = iy,
+                        line_h: i64 = 0,
+                    ) {
+                        if ci >= count {
+                            break 0i64
+                        }
+                        let kn = first + ci
+                        let kno = node_off(nodes_base, kn)
+                        let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+                        let k_vis = lay_get(scratch, kn, 4) != 0
+                        if !k_abs && k_vis {
+                            let kw = lay_get(scratch, kn, 2)
+                            let kh = lay_get(scratch, kn, 3)
+                            let (nx, ny, nlh) = if cur_x > ix && cur_x + gap_main + kw > ix + iw {
+                                (ix, cur_y + line_h + gap_cross, kh)
+                            } else {
+                                let sx = if cur_x > ix { cur_x + gap_main } else { cur_x }
+                                let lh = if kh > line_h { kh } else { line_h }
+                                (sx, cur_y, lh)
+                            }
+                            lay_set(mut scratch, kn, 0, nx)
+                            lay_set(mut scratch, kn, 1, ny)
+                            continue(ci + 1, nx + kw, ny, nlh)
+                        } else {
+                            continue(ci + 1, cur_x, cur_y, line_h)
+                        }
+                    }
+                } else {
+                    // Non-wrapping row or column: compute total main size, visible count, total flexGrow
+                    let (used_main, vis_cnt, total_grow) = loop (ci: u64 = 0, um: i64 = 0, vc: i64 = 0, tg: i64 = 0) {
+                        if ci >= count {
+                            let um_g = if vc > 1 { um + (vc - 1) * gap_main } else { um }
+                            break (um_g, vc, tg)
+                        }
+                        let kn = first + ci
+                        let kno = node_off(nodes_base, kn)
+                        let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+                        let k_vis = lay_get(scratch, kn, 4) != 0
+                        if !k_abs && k_vis {
+                            let k_main = if is_row { lay_get(scratch, kn, 2) } else { lay_get(scratch, kn, 3) }
+                            let fg = manifest[kno + 7].to_i64()
+                            continue(ci + 1, um + k_main, vc + 1, tg + fg)
+                        } else {
+                            continue(ci + 1, um, vc, tg)
+                        }
+                    }
+
+                    let avail_main = if is_row { iw } else { ih }
+                    let avail_cross = if is_row { ih } else { iw }
+                    let free_main = if avail_main > used_main { avail_main - used_main } else { 0 }
+
+                    // Distribute flexGrow space (and re-measure TEXT / PILL_LIST if width changed in row!)
+                    let (eff_used_main, eff_free_main) = if total_grow > 0 && free_main > 0 {
+                        for ci in 0u64..count {
+                            let kn = first + ci
+                            let kno = node_off(nodes_base, kn)
+                            let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+                            let k_vis = lay_get(scratch, kn, 4) != 0
+                            let fg = manifest[kno + 7].to_i64()
+                            if !k_abs && k_vis && fg > 0 {
+                                let add = (free_main * fg) / total_grow
+                                if is_row {
+                                    lay_set(mut scratch, kn, 2, lay_get(scratch, kn, 2) + add)
+                                } else {
+                                    lay_set(mut scratch, kn, 3, lay_get(scratch, kn, 3) + add)
+                                }
+                            }
+                        }
+                        (avail_main, 0i64)
+                    } else {
+                        (used_main, free_main)
+                    }
+
+                    // Stretch cross-axis children when align_items == 3
+                    if align_items == 3u8 && avail_cross > 0 {
+                        for ci in 0u64..count {
+                            let kn = first + ci
+                            let kno = node_off(nodes_base, kn)
+                            let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+                            let k_vis = lay_get(scratch, kn, 4) != 0
+                            if !k_abs && k_vis {
+                                if is_row {
+                                    if rd_i16_le(manifest, kno + 22) <= 0 {
+                                        lay_set(mut scratch, kn, 3, avail_cross)
+                                    }
+                                } else {
+                                    let old_w = lay_get(scratch, kn, 2)
+                                    if rd_i16_le(manifest, kno + 20) <= 0 {
+                                        let max_kw = rd_i16_le(manifest, kno + 24)
+                                        let nw = if max_kw > 0 && avail_cross > max_kw { max_kw } else { avail_cross }
+                                        lay_set(mut scratch, kn, 2, nw)
+                                        // Re-measure wrapped text if stretched width changed
+                                        if manifest[kno] == NODE_TEXT && nw != old_w {
+                                            let k_upper = (manifest[kno + 1] & FLAG_UPPERCASE) != 0u8
+                                            let k_ml = manifest[kno + 3].to_u64()
+                                            let k_ls = rd_i16_le(manifest, kno + 52)
+                                            let k_pt = manifest[kno + 28].to_i64()
+                                            let k_pr = manifest[kno + 29].to_i64()
+                                            let k_pb = manifest[kno + 30].to_i64()
+                                            let k_pl = manifest[kno + 31].to_i64()
+                                            let inner_kw = if nw > k_pl + k_pr { nw - k_pl - k_pr } else { 0 }
+                                            let (is_st, so, se) = resolve_text_source(manifest, kno, str_table_off, payload, scratch, slt_base)
+                                            let (lc, wd, fs) = if is_st {
+                                                let f = resolve_node_font(manifest, kno, atlas, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
+                                                let (l, w, _ov) = measure_wrapped_text(atlas, f, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
+                                                (l, w, f)
+                                            } else {
+                                                let f = resolve_node_font(manifest, kno, atlas, payload, so, se, inner_kw, k_ml, k_upper, k_ls)
+                                                let (l, w, _ov) = measure_wrapped_text(atlas, f, payload, so, se, inner_kw, k_ml, k_upper, k_ls)
+                                                (l, w, f)
+                                            }
+                                            if rd_i16_le(manifest, kno + 22) <= 0 {
+                                                lay_set(mut scratch, kn, 3, lc.to_i64() * font_line_h(atlas, fs) + k_pt + k_pb)
+                                            }
+                                            lay_set(mut scratch, kn, 5, fs.to_i64())
+                                            lay_set(mut scratch, kn, 6, lc.to_i64())
+                                            lay_set(mut scratch, kn, 7, wd)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Apply justify_content & align_items
+                    let start_offset = if justify == 1u8 {
+                        eff_free_main / 2
+                    } else if justify == 2u8 {
+                        eff_free_main
+                    } else {
+                        0
+                    }
+                    let extra_gap = if justify == 3u8 && vis_cnt > 1 && eff_free_main > 0 {
+                        eff_free_main / (vis_cnt - 1)
+                    } else {
+                        0
+                    }
+                    let step_gap = gap_main + extra_gap
+
+                    let _ = loop (ci: u64 = 0, cur_m: i64 = start_offset, placed: i64 = 0) {
+                        if ci >= count {
+                            break 0i64
+                        }
+                        let kn = first + ci
+                        let kno = node_off(nodes_base, kn)
+                        let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+                        let k_vis = lay_get(scratch, kn, 4) != 0
+                        if !k_abs && k_vis {
+                            let kw = lay_get(scratch, kn, 2)
+                            let kh = lay_get(scratch, kn, 3)
+                            let k_cross = if is_row { kh } else { kw }
+                            let k_main = if is_row { kw } else { kh }
+                            let c_off = if align_items == 1u8 {
+                                (avail_cross - k_cross) / 2
+                            } else if align_items == 2u8 {
+                                avail_cross - k_cross
+                            } else {
+                                0
+                            }
+                            let (cx, cy) = if is_row {
+                                (ix + cur_m, iy + c_off)
+                            } else {
+                                (ix + c_off, iy + cur_m)
+                            }
+                            lay_set(mut scratch, kn, 0, cx)
+                            lay_set(mut scratch, kn, 1, cy)
+                            continue(ci + 1, cur_m + k_main + step_gap, placed + 1)
+                        } else {
+                            continue(ci + 1, cur_m, placed)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. Pass 3 — Track Dirty Horizontal Bands & Restore ONLY Dirty Static Pixels
+    // -----------------------------------------------------------------------
+    for ni in 0u64..node_count {
+        if lay_get(scratch, ni, 4) != 0 {
+            let no = node_off(nodes_base, ni)
+            let kind = manifest[no]
+            let flags = manifest[no + 1]
+            let op = (sty_get(scratch, sty_base, ni, 3) & 0xFFu32).to_u64()
+            let has_bg = (flags & FLAG_HAS_BG) != 0u8 && rgba_a(sty_get(scratch, sty_base, ni, 1)) > 0 && op > 0
+            let has_b = (flags & FLAG_HAS_BORDER) != 0u8 && manifest[no + 34] > 0u8 && rgba_a(sty_get(scratch, sty_base, ni, 2)) > 0 && op > 0
+            let draws = debug || has_bg || has_b || kind != NODE_BOX
+            if draws {
+                let ny = lay_get(scratch, ni, 1)
+                let nh = lay_get(scratch, ni, 3)
+                mark_dirty_bands(mut scratch, dirty_base, band_count, band_h.to_i64(), ny, nh, height)
+            }
+        }
+    }
+
+    // Copy static RGB pixels from template.bin ONLY for dirty bands!
+    for b in 0u64..band_count {
+        if scratch[dirty_base + b] != 0u32 {
+            let be = tpl_band_off + b * BAND_ENTRY_SIZE
+            let y_start = rd_u16_le(template, be + 12).to_u64()
+            let y_count = rd_u16_le(template, be + 14).to_u64()
+            let copy_off = y_start * row_bytes
+            let copy_len = y_count * row_bytes
+            let src_base = tpl_raw_off + copy_off
+            for i in 0u64..copy_len {
+                raw[copy_off + i] = template[src_base + i]
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. Pass 4 — Painter's-Order Truecolor Porter-Duff Compositing
+    // -----------------------------------------------------------------------
+    for ni in 0u64..node_count {
+        if lay_get(scratch, ni, 4) != 0 {
+            let no = node_off(nodes_base, ni)
+            let kind = manifest[no]
+            let flags = manifest[no + 1]
+            let xflags = rd_u16_le(manifest, no + 62)
+            let upper = (flags & FLAG_UPPERCASE) != 0u8
+            let has_bg = (flags & FLAG_HAS_BG) != 0u8
+            let has_b = (flags & FLAG_HAS_BORDER) != 0u8
+            let max_lines = manifest[no + 3].to_u64()
+            let text_align = manifest[no + 6]
+            let pad_t = manifest[no + 28].to_i64()
+            let pad_r = manifest[no + 29].to_i64()
+            let pad_b = manifest[no + 30].to_i64()
+            let pad_l = manifest[no + 31].to_i64()
+            let gap_x = manifest[no + 32].to_i64()
+            let gap_y = manifest[no + 33].to_i64()
+            let bw = manifest[no + 34].to_i64()
+            let radius = manifest[no + 35].to_i64()
+            let ls_q8 = rd_i16_le(manifest, no + 52)
+            let base_off_cfg = rd_i16_le(manifest, no + 54)
+
+            let fg_rgba = sty_get(scratch, sty_base, ni, 0)
+            let bg_rgba = sty_get(scratch, sty_base, ni, 1)
+            let border_rgba = sty_get(scratch, sty_base, ni, 2)
+            let opacity = (sty_get(scratch, sty_base, ni, 3) & 0xFFu32).to_u64()
+            let spr_idx = sty_get(scratch, sty_base, ni, 4).to_u64()
+
+            let nx = lay_get(scratch, ni, 0)
+            let ny = lay_get(scratch, ni, 1)
+            let nw = lay_get(scratch, ni, 2)
+            let nh = lay_get(scratch, ni, 3)
+
+            if kind == NODE_BOX {
+                draw_rounded_rect_rgb(mut raw, width, height, nx, ny, nw, nh, radius, bw, bg_rgba, border_rgba, opacity, has_bg, has_b)
+            } else if kind == NODE_TEXT {
+                draw_rounded_rect_rgb(mut raw, width, height, nx, ny, nw, nh, radius, bw, bg_rgba, border_rgba, opacity, has_bg, has_b)
+                let (is_static, s_off, s_end) = resolve_text_source(manifest, no, str_table_off, payload, scratch, slt_base)
+                if s_end > s_off {
+                    let fslot = lay_get(scratch, ni, 5).to_u64()
+                    let lh = font_line_h(atlas, fslot)
+                    let asc = font_ascent(atlas, fslot)
+                    let base_off = if base_off_cfg != 0 { base_off_cfg } else { (lh + asc) / 2 }
+                    let inner_w = if nw > pad_l + pad_r { nw - pad_l - pad_r } else { 0 }
+                    let max_l = if max_lines == 0 { 64 } else { max_lines }
+                    let want_ellipsis = (xflags & XFLAG_ELLIPSIS) != 0u32
+
+                    let _ = loop (pos: u64 = s_off, line: u64 = 0, ly: i64 = ny + pad_t) {
+                        if pos >= s_end || line >= max_l {
+                            break 0i64
+                        }
+                        let (line_end, next_pos, _nl) = if is_static {
+                            next_wrapped_line(atlas, fslot, manifest, pos, s_end, inner_w, upper, ls_q8)
+                        } else {
+                            next_wrapped_line(atlas, fslot, payload, pos, s_end, inner_w, upper, ls_q8)
+                        }
+                        let is_last = line + 1 >= max_l && next_pos < s_end
+                        let draw_ell = want_ellipsis && is_last
+                        let lw = if is_static {
+                            measure_span_px(atlas, fslot, manifest, pos, line_end, upper, ls_q8)
+                        } else {
+                            measure_span_px(atlas, fslot, payload, pos, line_end, upper, ls_q8)
+                        }
+                        let lx = if text_align == 1u8 {
+                            nx + pad_l + (inner_w - lw) / 2
+                        } else if text_align == 2u8 {
+                            nx + nw - pad_r - lw
+                        } else {
+                            nx + pad_l
+                        }
+                        if is_static {
+                            blit_span_rgb(mut raw, width, height, atlas, fslot, manifest, pos, line_end, lx, ly + base_off, fg_rgba, opacity, upper, ls_q8, draw_ell)
+                        } else {
+                            blit_span_rgb(mut raw, width, height, atlas, fslot, payload, pos, line_end, lx, ly + base_off, fg_rgba, opacity, upper, ls_q8, draw_ell)
+                        }
+                        continue(next_pos, line + 1, ly + lh)
+                    }
+                }
+            } else if kind == NODE_PILL_LIST {
+                let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
+                if slot_idx != NONE_U16 {
+                    let s_off = scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()
+                    let s_len = scratch[slt_base + slot_idx * SLT_STRIDE + 2].to_u64()
+                    let s_end = if s_off + s_len <= payload.len() { s_off + s_len } else { payload.len() }
+                    let fslot = rd_u16_le(manifest, no + 14).to_u64()
+                    let lh = font_line_h(atlas, fslot)
+                    let asc = font_ascent(atlas, fslot)
+                    let exp_h = rd_i16_le(manifest, no + 22)
+                    let pill_h = if exp_h > 0 { exp_h } else { lh + pad_t + pad_b }
+                    let base_off = if base_off_cfg != 0 { base_off_cfg } else { (pill_h + asc) / 2 - 2 }
+                    let wrap = (flags & FLAG_FLEX_WRAP) != 0u8
+                    let max_x = nx + nw
+
+                    let _ = loop (pos: u64 = s_off, cx: i64 = nx, cy: i64 = ny) {
+                        if pos >= s_end {
+                            break 0i64
+                        }
+                        let (is, ie, next) = next_list_item(payload, pos, s_end)
+                        if ie > is {
+                            let tw = measure_span_px(atlas, fslot, payload, is, ie, upper, ls_q8)
+                            let pw = tw + pad_l + pad_r
+                            let (px_i, py_i) = if cx > nx && nw > 0 && cx + pw > max_x {
+                                if wrap {
+                                    (nx, cy + pill_h + gap_y)
+                                } else {
+                                    break 0i64
+                                }
+                            } else {
+                                (cx, cy)
+                            }
+                            draw_rounded_rect_rgb(mut raw, width, height, px_i, py_i, pw, pill_h, radius, bw, bg_rgba, border_rgba, opacity, has_bg, has_b)
+                            blit_span_rgb(mut raw, width, height, atlas, fslot, payload, is, ie, px_i + pad_l, py_i + base_off, fg_rgba, opacity, upper, ls_q8, false)
+                            if debug {
+                                draw_debug_box_rgb(mut raw, width, height, px_i, py_i, pw, pill_h, debug_color)
+                            }
+                            continue(next, px_i + pw + gap_x, py_i)
+                        } else {
+                            continue(next, cx, cy)
+                        }
+                    }
+                }
+            } else if kind == NODE_IMAGE {
+                let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
+                let spr_cnt = rd_u16_le(atlas, 20).to_u64()
+                if slot_idx != NONE_U16 && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_RGBA.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 4u32 {
+                    let doff = scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()
+                    let dlen = scratch[slt_base + slot_idx * SLT_STRIDE + 2].to_u64()
+                    let sw = rd_u16_le(payload, doff).to_i64()
+                    let sh = rd_u16_le(payload, doff + 2).to_i64()
+                    if sw > 0 && sh > 0 && dlen >= 4 + (sw * sh).to_u64() * 4 {
+                        blit_rgba_sprite(mut raw, width, height, payload, doff + 4, sw, sh, nx, ny, nw, nh, radius, opacity)
+                    }
+                } else {
+                    let eff_spr = if slot_idx != NONE_U16 && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_SPRITE.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 2u32 {
+                        rd_u16_le(payload, scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()).to_u64()
+                    } else {
+                        spr_idx
+                    }
+                    if eff_spr < spr_cnt {
+                        let so = sprite_table_off(atlas) + eff_spr * SPRITE_ENTRY_SIZE
+                        let pix_off = rd_u32_le(atlas, so + 4).to_u64()
+                        let sw = rd_u16_le(atlas, so + 8).to_i64()
+                        let sh = rd_u16_le(atlas, so + 10).to_i64()
+                        if pix_off > 0 && sw > 0 && sh > 0 && pix_off + (sw * sh).to_u64() * 4 <= atlas.len() {
+                            blit_rgba_sprite(mut raw, width, height, atlas, pix_off, sw, sh, nx, ny, nw, nh, radius, opacity)
+                        }
+                    }
+                }
+            }
+
+            if debug && kind != NODE_PILL_LIST {
+                draw_debug_box_rgb(mut raw, width, height, nx, ny, nw, nh, debug_color)
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. Pass 5 — Dirty-Band PNG Encoder (O(1) adler32_combine!)
+    // -----------------------------------------------------------------------
+    let p = write_png_header_rgb(mut out, width_u32, height_u32, crc_table)
+    let idat_len_pos = p
+    let p = p + 4
+    let idat_type = p
+    out[p] = 0x49u8     // I
+    out[p + 1] = 0x44u8 // D
+    out[p + 2] = 0x41u8 // A
+    out[p + 3] = 0x54u8 // T
+    let p = p + 4
+    let z_start = p
+
+    // zlib header (CMF=0x78 deflate 32K window, FLG=0x01 fast / valid check)
+    out[p] = 0x78u8
+    out[p + 1] = 0x01u8
+
+    let (wp_after_bands, combined_adler) = loop (b: u64 = 0, wp: u64 = p + 2, adler: u32 = 1u32) {
+        if b >= band_count {
+            break (wp, adler)
+        }
+        let be = tpl_band_off + b * BAND_ENTRY_SIZE
+        let def_off = rd_u32_le(template, be).to_u64()
+        let def_len = rd_u32_le(template, be + 4).to_u64()
+        let b_adler_clean = rd_u32_le(template, be + 8)
+        let y_start = rd_u16_le(template, be + 12).to_u64()
+        let y_count = rd_u16_le(template, be + 14).to_u64()
+        let band_raw_len = y_count * row_stride
+
+        if scratch[dirty_base + b] == 0u32 {
+            // CLEAN BAND: memcpy pre-compressed byte-aligned DEFLATE block straight to out!
+            let src = tpl_deflate_off + def_off
+            for i in 0u64..def_len {
+                out[wp + i] = template[src + i]
+            }
+            let next_adler = adler32_combine(adler, b_adler_clean, band_raw_len)
+            continue(b + 1, wp + def_len, next_adler)
+        } else {
+            // DIRTY BAND: filter rows into band_buf, compute band Adler-32, deflate with sync-flush
+            for r in 0u64..y_count {
+                let dst_row = r * row_stride
+                let src_row = (y_start + r) * row_bytes
+                if use_sub_filter {
+                    band_buf[dst_row] = 1u8
+                    band_buf[dst_row + 1] = raw[src_row]
+                    band_buf[dst_row + 2] = raw[src_row + 1]
+                    band_buf[dst_row + 3] = raw[src_row + 2]
+                    for x in 3u64..row_bytes {
+                        band_buf[dst_row + 1 + x] = raw[src_row + x] - raw[src_row + x - 3]
+                    }
+                } else {
+                    band_buf[dst_row] = 0u8
+                    for x in 0u64..row_bytes {
+                        band_buf[dst_row + 1 + x] = raw[src_row + x]
+                    }
+                }
+            }
+            let b_adler = adler32_bytes(band_buf, band_raw_len)
+            let nwp = deflate_band_sync_flush(band_buf, band_raw_len, row_stride, mut out, wp, mut hash, use_sub_filter)
+            let next_adler = adler32_combine(adler, b_adler, band_raw_len)
+            continue(b + 1, nwp, next_adler)
+        }
+    }
+
+    // Final empty stored block (BFINAL=1, BTYPE=00, LEN=0, NLEN=0xFFFF)
+    out[wp_after_bands] = 0x01u8
+    out[wp_after_bands + 1] = 0x00u8
+    out[wp_after_bands + 2] = 0x00u8
+    out[wp_after_bands + 3] = 0xFFu8
+    out[wp_after_bands + 4] = 0xFFu8
+    let p = put_u32_be(mut out, wp_after_bands + 5, combined_adler)
 
     let idat_data_len = (p - z_start).to_u32()
     let _ = put_u32_be(mut out, idat_len_pos, idat_data_len)
@@ -887,213 +2283,4 @@ fn encode_png_deflate(
 
     let p = write_iend(mut out, p, crc_table)
     p.to_u32()
-}
-
-// ---------------------------------------------------------------------------
-// Exported generic manifest-driven renderer
-// ---------------------------------------------------------------------------
-
-@export("og_render")
-@overflow(wrap)
-pub fn og_render(
-    mut raw: [u8],
-    template: [u8],
-    palette: [u8],
-    atlas: [u8],
-    manifest: [u8],
-    payload: [u8],
-    mut out: [u8],
-    crc_table: [u32],
-    mut hash: [u32],
-) -> u32 {
-    if manifest.len() < MANIFEST_HDR_SIZE || palette.len() < PALETTE_LEN
-        || atlas.len() < 32 || crc_table.len() < 256 || hash.len() < HASH_SIZE || payload.len() < 2 {
-        return 0u32
-    }
-    if rd_u32_le(manifest, 0) != MANIFEST_MAGIC {
-        return 0u32
-    }
-
-    let width_u32 = rd_u16_le(manifest, 8)
-    let height_u32 = rd_u16_le(manifest, 10)
-    let width = width_u32.to_i64()
-    let height = height_u32.to_i64()
-    let row_stride = width_u32.to_u64() + 1
-    let raw_len = height_u32.to_u64() * row_stride
-    let slot_count = rd_u16_le(manifest, 12).to_u64()
-    let group_count = rd_u16_le(manifest, 14).to_u64()
-    let debug_line_idx = manifest[17]
-    let slots_base = MANIFEST_HDR_SIZE + group_count * GROUP_STRIDE
-
-    if raw.len() < raw_len || template.len() < raw_len || out.len() < raw_len + 4096
-        || manifest.len() < slots_base + slot_count * SLOT_STRIDE {
-        return 0u32
-    }
-
-    // 1. Copy pre-baked static template chrome into reusable canvas buffer.
-    for i in 0u64..raw_len {
-        raw[i] = template[i]
-    }
-
-    let debug = (payload[0] & PAYLOAD_DEBUG) != 0u8
-
-    // 2. Render each vertical-flow group (auto-centering stacked slots).
-    for gid in 0u64..group_count {
-        let go = MANIFEST_HDR_SIZE + gid * GROUP_STRIDE
-        let gx = rd_i16_le(manifest, go)
-        let y_min = rd_i16_le(manifest, go + 2)
-        let y_max = rd_i16_le(manifest, go + 4)
-        let g_align = manifest[go + 6]
-
-        // First pass: measure total visible height in this group.
-        let (total_h, last_gap) = loop (si: u64 = 0, acc: i64 = 0, prev_gap: i64 = 0) {
-            if si >= slot_count {
-                break (acc, prev_gap)
-            }
-            let so = slots_base + si * SLOT_STRIDE
-            let s_gid = manifest[so + 4].to_u64()
-            if s_gid == gid {
-                let (vis, sh, sg) = measure_slot_height(manifest, atlas, payload, si, slots_base)
-                if vis {
-                    continue(si + 1, acc + sh + sg, sg)
-                } else {
-                    continue(si + 1, acc, prev_gap)
-                }
-            } else {
-                continue(si + 1, acc, prev_gap)
-            }
-        }
-        let net_h = if total_h > last_gap { total_h - last_gap } else { total_h }
-        let start_y = if g_align == 1u8 {
-            (y_min + y_max) / 2 - net_h / 2
-        } else {
-            y_min
-        }
-
-        // Second pass: draw slots in this group top-to-bottom.
-        let _ = loop (si: u64 = 0, cur_y: i64 = start_y) {
-            if si >= slot_count {
-                break cur_y
-            }
-            let so = slots_base + si * SLOT_STRIDE
-            if manifest[so + 4].to_u64() == gid {
-                let (vis, sh, sg) = measure_slot_height(manifest, atlas, payload, si, slots_base)
-                if vis {
-                    let flags = manifest[so + 1]
-                    let upper = (flags & FLAG_UPPERCASE) != 0u8
-                    let align = manifest[so + 2]
-                    let max_lines = manifest[so + 3].to_u64()
-                    let ramp_base = manifest[so + 6].to_u32()
-                    let max_w = rd_i16_le(manifest, so + 16)
-                    let ls_q8 = rd_i16_le(manifest, so + 24)
-                    let (s, e) = payload_field(payload, si)
-                    let fslot = resolve_font_slot(manifest, so, e - s)
-                    let _ = draw_wrapped_lines(
-                        mut raw, width, height, row_stride, atlas, fslot,
-                        payload, s, e, gx, align, cur_y, max_w, max_lines,
-                        ramp_base, upper, ls_q8,
-                    )
-                    if debug {
-                        draw_debug_box(mut raw, width, height, row_stride, gx, cur_y, max_w, sh, debug_line_idx)
-                    }
-                    continue(si + 1, cur_y + sh + sg)
-                } else {
-                    continue(si + 1, cur_y)
-                }
-            } else {
-                continue(si + 1, cur_y)
-            }
-        }
-    }
-
-    // 3. Render all absolute (non-grouped) slots.
-    for si in 0u64..slot_count {
-        let so = slots_base + si * SLOT_STRIDE
-        if manifest[so + 4] == 0xFFu8 {
-            let kind = manifest[so]
-            let flags = manifest[so + 1]
-            let upper = (flags & FLAG_UPPERCASE) != 0u8
-            let has_border = (flags & FLAG_HAS_BORDER) != 0u8
-            let hide_empty = (flags & FLAG_HIDE_IF_EMPTY) != 0u8
-            let align = manifest[so + 2]
-            let max_lines = manifest[so + 3].to_u64()
-            let fslot_base = manifest[so + 5].to_u64()
-            let ramp_base = manifest[so + 6].to_u32()
-            let bg_idx = manifest[so + 7]
-            let bg_aa = manifest[so + 8].to_u32()
-            let border_idx = manifest[so + 9]
-            let border_aa = manifest[so + 10].to_u32()
-            let radius = manifest[so + 11].to_i64()
-            let sx = rd_i16_le(manifest, so + 12)
-            let sy = rd_i16_le(manifest, so + 14)
-            let max_w = rd_i16_le(manifest, so + 16)
-            let sh = rd_i16_le(manifest, so + 18)
-            let pad_x = rd_i16_le(manifest, so + 20)
-            let gap = rd_i16_le(manifest, so + 22)
-            let ls_q8 = rd_i16_le(manifest, so + 24)
-            let base_off = rd_i16_le(manifest, so + 26)
-
-            let (s, e) = payload_field(payload, si)
-            if !(hide_empty && e <= s) {
-                if kind == KIND_TEXT {
-                    let fslot = resolve_font_slot(manifest, so, e - s)
-                    let _ = draw_wrapped_lines(
-                        mut raw, width, height, row_stride, atlas, fslot,
-                        payload, s, e, sx, align, sy, max_w, max_lines,
-                        ramp_base, upper, ls_q8,
-                    )
-                    if debug {
-                        let lh = rd_u16_le(atlas, font_off(fslot) + 2).to_i64()
-                        let tw = measure_span_px(atlas, fslot, payload, s, e, upper, ls_q8)
-                        let bx = if align == 0u8 { sx } else if align == 1u8 { sx - tw / 2 } else { sx - tw }
-                        draw_debug_box(mut raw, width, height, row_stride, bx, sy, tw, lh, debug_line_idx)
-                    }
-                } else if kind == KIND_PILL_TEXT {
-                    let tw = measure_span_px(atlas, fslot_base, payload, s, e, upper, ls_q8)
-                    let pw = tw + pad_x * 2
-                    let px = if align == 0u8 { sx } else if align == 1u8 { sx - pw / 2 } else { sx - pw }
-                    let py = sy - sh / 2
-                    draw_rounded_rect(mut raw, width, height, row_stride, px, py, pw, sh, radius, bg_idx, bg_aa, border_idx, border_aa, has_border)
-                    blit_span(mut raw, width, height, row_stride, atlas, fslot_base, payload, s, e, px + pad_x, py + base_off, ramp_base, upper, ls_q8)
-                    if debug {
-                        draw_debug_box(mut raw, width, height, row_stride, px, py, pw, sh, debug_line_idx)
-                    }
-                } else if kind == KIND_PILL_LIST {
-                    let py = sy - sh / 2
-                    let max_x = sx + max_w
-                    let _ = loop (pos: u64 = s, cur_x: i64 = sx) {
-                        if pos >= e {
-                            break cur_x
-                        }
-                        let (is, ie, next) = next_list_item(payload, pos, e)
-                        if ie > is {
-                            let tw = measure_span_px(atlas, fslot_base, payload, is, ie, upper, ls_q8)
-                            let pw = tw + pad_x * 2
-                            if max_w > 0 && cur_x + pw > max_x {
-                                break cur_x
-                            }
-                            draw_rounded_rect(mut raw, width, height, row_stride, cur_x, py, pw, sh, radius, bg_idx, bg_aa, border_idx, border_aa, has_border)
-                            blit_span(mut raw, width, height, row_stride, atlas, fslot_base, payload, is, ie, cur_x + pad_x, py + base_off, ramp_base, upper, ls_q8)
-                            if debug {
-                                draw_debug_box(mut raw, width, height, row_stride, cur_x, py, pw, sh, debug_line_idx)
-                            }
-                            continue(next, cur_x + pw + gap)
-                        } else {
-                            continue(next, cur_x)
-                        }
-                    }
-                } else if kind == KIND_RECT {
-                    let px = if align == 0u8 { sx } else if align == 1u8 { sx - max_w / 2 } else { sx - max_w }
-                    let py = sy - sh / 2
-                    draw_rounded_rect(mut raw, width, height, row_stride, px, py, max_w, sh, radius, bg_idx, bg_aa, border_idx, border_aa, has_border)
-                    if debug {
-                        draw_debug_box(mut raw, width, height, row_stride, px, py, max_w, sh, debug_line_idx)
-                    }
-                }
-            }
-        }
-    }
-
-    // 4. Encode 8-bit indexed PNG with fast LZ77 fixed-Huffman deflate.
-    encode_png_deflate(raw, width_u32, height_u32, row_stride, raw_len, palette, mut out, crc_table, mut hash)
 }
