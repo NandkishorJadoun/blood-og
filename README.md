@@ -21,7 +21,7 @@ See [docs/DESIGN.md](./docs/DESIGN.md) for the v2 binary format (`BOGT` / `BOGA`
 
 `cf-og` is Vite-only as the public package story today (with Rspack / esbuild / other bundler adapters planned as thin layers over the shared internal helpers: `createHtmlRenderer`, `buildFontAtlas`, `prepareCfOgAssets`, and `generateVirtualModuleSource`).
 
-Configure `cfOg({ ... })` in `vite.config.ts` and import `{ ImageResponse }` from `"virtual:cf-og"`:
+Configure `cfOg()` (or `cfOg({ ... })`) in `vite.config.ts` and import `{ ImageResponse }` from `"virtual:cf-og"`:
 
 ```js
 // vite.config.ts
@@ -29,6 +29,8 @@ import { cfOg } from "cf-og/vite";
 
 export default {
   plugins: [
+    // Zero-config: uses bundled Bitter 600 Latin WOFF under "serif".
+    // Passing `fonts` replaces it completely (zero default font overhead).
     cfOg({
       fonts: {
         sans: "./fonts/inter-regular.woff",

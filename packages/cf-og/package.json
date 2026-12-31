@@ -51,6 +51,8 @@
     "dist/*.d.ts",
     "dist/*.map",
     "dist/cf_og.wasm",
+    "assets/bitter-latin-600-normal.woff",
+    "assets/Bitter-OFL.txt",
     "client.d.ts"
   ],
   "scripts": {

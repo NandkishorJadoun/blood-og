@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   buildBackgroundTemplate,
   buildFontAtlas,
@@ -16,10 +17,18 @@ export const DEFAULT_VIRTUAL_MODULE_ID = "virtual:cf-og";
 export const DEFAULT_WASM_MODULE = "cf-og/wasm";
 export const DEFAULT_CACHE_DIR = ".cache/cf-og/vite";
 export const DEFAULT_FONT_SIZES = [16, 20, 24, 32, 44, 60] as const;
+export const DEFAULT_FONT_FAMILY = "serif";
+export const DEFAULT_FONT_PATH = fileURLToPath(
+  new URL("../assets/bitter-latin-600-normal.woff", import.meta.url),
+);
 
 export interface CfOgPluginOptions {
-  /** Font map for dynamic HTML/CSS rendering: family name -> file path or raw font bytes. */
-  fonts: Record<string, FontInput>;
+  /**
+   * Optional font map for dynamic HTML/CSS rendering: family name -> file path or raw font bytes.
+   * When omitted or empty, falls back to the bundled Bitter 600 Latin WOFF under `"serif"`.
+   * When provided, the default font is not included.
+   */
+  fonts?: Record<string, FontInput>;
   /**
    * Optional static SVG background (file path, raw SVG string, or UTF-8 SVG bytes)
    * pre-rasterized and pre-deflated into `template.bin` for the dirty-band fast path.
@@ -190,21 +199,21 @@ function toPosixPath(p: string): string {
  * Designed as a standalone helper so Rspack, esbuild, or other bundlers can reuse it.
  */
 export async function prepareCfOgAssets(
-  options: CfOgPluginOptions,
+  options: CfOgPluginOptions = {},
   rootDir: string = process.cwd(),
 ): Promise<PreparedCfOgAssets> {
-  if (!options.fonts || Object.keys(options.fonts).length === 0) {
-    throw new Error('cf-og/vite: expected at least one font in "fonts" option');
-  }
-
   const cacheRoot = path.resolve(rootDir, options.cacheDir ?? DEFAULT_CACHE_DIR);
   const watchFiles = new Set<string>();
   const hash = crypto.createHash("sha256");
   hash.update("cf-og-vite-v3:");
 
   const resolvedFonts: Record<string, Uint8Array> = {};
-  for (const [name, input] of Object.entries(options.fonts)) {
-    resolvedFonts[name] = resolveFontInput(input, rootDir, watchFiles);
+  if (options.fonts && Object.keys(options.fonts).length > 0) {
+    for (const [name, input] of Object.entries(options.fonts)) {
+      resolvedFonts[name] = resolveFontInput(input, rootDir, watchFiles);
+    }
+  } else {
+    resolvedFonts[DEFAULT_FONT_FAMILY] = new Uint8Array(fs.readFileSync(DEFAULT_FONT_PATH));
   }
   const resolvedFallbacks = (options.fallbackFonts ?? []).map((fb) =>
     resolveFontInput(fb, rootDir, watchFiles),
@@ -398,7 +407,7 @@ export class ImageResponse extends BaseImageResponse {
  * Builds & caches `atlas.bin` (and optional `template.bin` from `background`) and
  * exposes a pre-bound `virtual:cf-og` module.
  */
-export function cfOg(options: CfOgPluginOptions): VitePluginLike {
+export function cfOg(options: CfOgPluginOptions = {}): VitePluginLike {
   const virtualId = options.virtualModuleId ?? DEFAULT_VIRTUAL_MODULE_ID;
   const resolvedVirtualId = `\0${virtualId}`;
   const wasmModule = options.wasmModule ?? DEFAULT_WASM_MODULE;

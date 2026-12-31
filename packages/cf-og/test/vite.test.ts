@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  DEFAULT_FONT_FAMILY,
   DEFAULT_FONT_SIZES,
   cfOg,
   generateVirtualModuleSource,
@@ -30,8 +31,33 @@ afterEach(() => {
 });
 
 describe("cf-og/vite", () => {
-  it("throws a clear error when fonts is empty", async () => {
-    await expect(prepareCfOgAssets({ fonts: {} })).rejects.toThrow(/fonts/i);
+  it("falls back to bundled Bitter 600 default font when fonts is omitted or empty", async () => {
+    const root = makeTmpDir();
+    const cacheDir = path.join(root, "cache");
+
+    const omitted = await prepareCfOgAssets({ cacheDir, codepoints: [0x20, 0x41, 0x42] }, root);
+    expect(omitted.cacheHit).toBe(false);
+    expect(omitted.watchFiles).toHaveLength(0);
+    expect(omitted.meta.fonts).toHaveLength(DEFAULT_FONT_SIZES.length);
+    expect(omitted.meta.fonts?.every((f) => f.font === DEFAULT_FONT_FAMILY)).toBe(true);
+    expect(fs.existsSync(omitted.atlasPath)).toBe(true);
+    expect(fs.statSync(omitted.atlasPath).size).toBeGreaterThan(0);
+
+    const empty = await prepareCfOgAssets(
+      { fonts: {}, cacheDir, codepoints: [0x20, 0x41, 0x42] },
+      root,
+    );
+    expect(empty.cacheHit).toBe(true);
+    expect(empty.hash).toBe(omitted.hash);
+
+    // Zero-arg cfOg() should work out of the box
+    const plugin = cfOg();
+    plugin.configResolved?.({ root });
+    expect(plugin.resolveId?.("virtual:cf-og")).toBe("\0virtual:cf-og");
+    const loaded = await plugin.load?.call({}, "\0virtual:cf-og");
+    expect(loaded).toContain('import wasm from "cf-og/wasm";');
+    expect(loaded).toContain(`"font": "${DEFAULT_FONT_FAMILY}"`);
+    expect(loaded).toContain("export class ImageResponse extends BaseImageResponse");
   });
 
   it("resolves virtual:cf-og, builds atlas with default sizes, reuses cache, and omits template when background is absent", async () => {
@@ -54,6 +80,7 @@ describe("cf-og/vite", () => {
     expect(first.templatePath).toBeUndefined();
     expect(first.meta.fonts).toHaveLength(DEFAULT_FONT_SIZES.length);
     expect(first.meta.fonts?.map((f) => f.size)).toEqual([...DEFAULT_FONT_SIZES]);
+    expect(first.meta.fonts?.every((f) => f.font === "mono")).toBe(true);
     expect(fs.existsSync(first.atlasPath)).toBe(true);
     expect(fs.existsSync(first.metaPath)).toBe(true);
 
