@@ -68,7 +68,8 @@ describe("cf-og/vite", () => {
     const code = generateVirtualModuleSource(first);
     expect(code).toContain('import wasm from "cf-og/wasm";');
     expect(code).toContain("export { wasm, atlas };");
-    expect(code).toContain("export const renderer = createHtmlRenderer(");
+    expect(code).toContain("export const renderer = {");
+    expect(code).toContain("createHtmlRenderer(");
     expect(code).toContain("export class ImageResponse extends BaseImageResponse");
     expect(code).not.toContain("export const templateRenderer");
 
@@ -114,8 +115,10 @@ describe("cf-og/vite", () => {
     expect(code).toContain('import wasm from "./custom/cf_og.wasm";');
     expect(code).toContain("export { wasm, template, atlas, manifest };");
     expect(code).toContain("export const compiled = { wasm, template, atlas, manifest, meta };");
-    expect(code).toContain("export const templateRenderer = createRenderer(compiled);");
-    expect(code).toContain("export const renderer = createHtmlRenderer(");
+    expect(code).toContain("export const templateRenderer = {");
+    expect(code).toContain("createRenderer(compiled)");
+    expect(code).toContain("export const renderer = {");
+    expect(code).toContain("createHtmlRenderer(");
     expect(code).toContain("export class ImageResponse extends BaseImageResponse");
   });
 

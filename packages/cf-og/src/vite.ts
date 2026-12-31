@@ -382,22 +382,44 @@ import {
 export const meta = ${metaLiteral};
 export { wasm, template, atlas, manifest };
 export const compiled = { wasm, template, atlas, manifest, meta };
-export const templateRenderer = createRenderer(compiled);
-export const renderer = createHtmlRenderer({
-  wasm,
-  atlas,
-  template,
-  meta,
-  maxWidth: ${assets.maxWidth},
-  maxHeight: ${assets.maxHeight},
-});
+
+let _templateRenderer;
+function getTemplateRenderer() {
+  return (_templateRenderer ??= createRenderer(compiled));
+}
+export const templateRenderer = {
+  memoryBytes: () => getTemplateRenderer().memoryBytes(),
+  render: (values, options) => getTemplateRenderer().render(values, options),
+};
+
+let _htmlRenderer;
+function getHtmlRenderer() {
+  return (_htmlRenderer ??= createHtmlRenderer({
+    wasm,
+    atlas,
+    meta,
+    maxWidth: ${assets.maxWidth},
+    maxHeight: ${assets.maxHeight},
+  }));
+}
+export const renderer = {
+  memoryBytes: () => getHtmlRenderer().memoryBytes(),
+  render: (html, options) => getHtmlRenderer().render(html, options),
+};
 
 export class ImageResponse extends BaseImageResponse {
   constructor(input, valuesOrOptions = {}, maybeOptions) {
     if (typeof input === "string") {
-      super(input, { renderer, ...valuesOrOptions });
+      if (valuesOrOptions?.useTemplate) {
+        super(input, { compiled, ...valuesOrOptions });
+      } else {
+        super(input, { renderer: getHtmlRenderer(), ...valuesOrOptions });
+      }
     } else {
-      super(input, valuesOrOptions, maybeOptions);
+      super(input, valuesOrOptions, {
+        renderer: maybeOptions?.renderer ?? getTemplateRenderer(),
+        ...maybeOptions,
+      });
     }
   }
 }
@@ -413,17 +435,25 @@ import {
 
 export const meta = ${metaLiteral};
 export { wasm, atlas };
-export const renderer = createHtmlRenderer({
-  wasm,
-  atlas,
-  meta,
-  maxWidth: ${assets.maxWidth},
-  maxHeight: ${assets.maxHeight},
-});
+
+let _htmlRenderer;
+function getHtmlRenderer() {
+  return (_htmlRenderer ??= createHtmlRenderer({
+    wasm,
+    atlas,
+    meta,
+    maxWidth: ${assets.maxWidth},
+    maxHeight: ${assets.maxHeight},
+  }));
+}
+export const renderer = {
+  memoryBytes: () => getHtmlRenderer().memoryBytes(),
+  render: (html, options) => getHtmlRenderer().render(html, options),
+};
 
 export class ImageResponse extends BaseImageResponse {
   constructor(html, options = {}) {
-    super(html, { renderer, ...options });
+    super(html, { renderer: getHtmlRenderer(), ...options });
   }
 }
 `;
