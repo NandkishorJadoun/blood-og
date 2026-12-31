@@ -26,40 +26,9 @@ function readIhdr(png: Uint8Array) {
 const wasmModule = new WebAssembly.Module(fs.readFileSync(wasmPath));
 const template = fs.readFileSync(path.join(outDir, "template.bin"));
 const atlas = fs.readFileSync(path.join(outDir, "atlas.bin"));
-const manifest = fs.readFileSync(path.join(outDir, "manifest.bin"));
 const meta = JSON.parse(fs.readFileSync(path.join(outDir, "meta.json"), "utf8"));
 
 describe("ImageResponse & Wasm renderer", () => {
-  it("renders a valid 24-bit RGB PNG from a compiled template", async () => {
-    const compiled = { wasm: wasmModule, template, atlas, manifest, meta };
-    const res = new ImageResponse(
-      compiled,
-      {
-        eyebrow: "TEST",
-        subtitle: "Unit test card",
-        title: "r/vitest",
-        description: "Checking compiled template PNG output and headers.",
-        pills: ["Vitest", "Blood", "Wasm"],
-        statLabel: "100% pass",
-        host: "cf-og.dev",
-        badge: "verified",
-      },
-      { timingHeaders: true },
-    );
-
-    expect(res.headers.get("content-type")).toBe("image/png");
-    expect(res.headers.get("x-cf-og-cold")).toBe("1");
-    expect(Number(res.headers.get("x-cf-og-bytes"))).toBeGreaterThan(0);
-
-    const png = new Uint8Array(await res.arrayBuffer());
-    expect(readIhdr(png)).toEqual({
-      width: meta.width,
-      height: meta.height,
-      bitDepth: 8,
-      colorType: 2,
-    });
-  });
-
   it("renders dynamic per-request HTML/CSS with custom dimensions", async () => {
     const htmlRenderer = createHtmlRenderer({
       wasm: wasmModule,
@@ -84,10 +53,46 @@ describe("ImageResponse & Wasm renderer", () => {
     });
 
     expect(res.headers.get("content-type")).toBe("image/png");
+    expect(res.headers.get("x-cf-og-cold")).toBe("1");
+    expect(Number(res.headers.get("x-cf-og-bytes"))).toBeGreaterThan(0);
     const png = new Uint8Array(await res.arrayBuffer());
     expect(readIhdr(png)).toEqual({
       width: 800,
       height: 420,
+      bitDepth: 8,
+      colorType: 2,
+    });
+  });
+
+  it("renders dynamic HTML over a pre-rasterized background template.bin when useTemplate is true", async () => {
+    const htmlRenderer = createHtmlRenderer({
+      wasm: wasmModule,
+      atlas,
+      template,
+      meta,
+      maxWidth: meta.width,
+      maxHeight: meta.height,
+    });
+
+    const html = `
+      <div style="display:flex;flex-direction:column;justify-content:center;width:100vw;height:100vh;padding:72px;">
+        <h1 style="font-family:newsreader;font-size:48px;color:#181615;">Background Fast Path</h1>
+      </div>
+    `;
+
+    const res = new ImageResponse(html, {
+      renderer: htmlRenderer,
+      width: meta.width,
+      height: meta.height,
+      useTemplate: true,
+      timingHeaders: true,
+    });
+
+    expect(res.headers.get("content-type")).toBe("image/png");
+    const png = new Uint8Array(await res.arrayBuffer());
+    expect(readIhdr(png)).toEqual({
+      width: meta.width,
+      height: meta.height,
       bitDepth: 8,
       colorType: 2,
     });

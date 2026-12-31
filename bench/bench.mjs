@@ -1,8 +1,7 @@
 import fs from "node:fs";
 import zlib from "node:zlib";
 import { performance } from "node:perf_hooks";
-import { ImageResponse, createRenderer, createHtmlRenderer } from "../packages/cf-og/dist/index.js";
-import { compileTemplate } from "../packages/cf-og/dist/build.js";
+import { ImageResponse, createHtmlRenderer } from "../packages/cf-og/dist/index.js";
 
 const WASM_PATH = "packages/cf-og/dist/cf_og.wasm";
 const OUT_DIR = "assets/out";
@@ -77,7 +76,6 @@ function verifyPngRgb(png, width, height, label) {
   if (inflated.length !== expectedLen) {
     throw new Error(`${label}: inflated len ${inflated.length} != ${expectedLen}`);
   }
-  // Exact Adler-32 check against zlib trailer
   const storedAdler = zBytes.readUInt32BE(zBytes.length - 4);
   const calcAdler = adler32(inflated);
   if (storedAdler !== calcAdler) {
@@ -85,110 +83,91 @@ function verifyPngRgb(png, width, height, label) {
   }
 }
 
-// Create a small synthetic RGBA gradient avatar (32x32) to verify inline RGBA image blits + circle SDF clipping
-function makeAvatarRgba(w = 32, h = 32) {
-  const data = new Uint8Array(w * h * 4);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = (y * w + x) * 4;
-      data[i] = Math.round((x / (w - 1)) * 220 + 35);
-      data[i + 1] = Math.round((y / (h - 1)) * 140 + 60);
-      data[i + 2] = 210;
-      data[i + 3] = 255;
-    }
-  }
-  return { width: w, height: h, data };
-}
-
-const AVATAR = makeAvatarRgba(32, 32);
-
-const SAMPLES = [
-  {
-    name: "bangalore",
-    values: {
-      eyebrow: "COMMUNITY DOSSIER",
-      badge: "verified",
-      avatar: AVATAR,
-      subtitle: "Bangalore · Karnataka",
-      title: "r/bangalore",
-      description:
-        "News, city questions, local recommendations, café guides, and daily discussion — from ₹120 filter coffee to tech & transit.",
-      pills: ["Karnataka", "City", "English", "Bengaluru"],
-      statLabel: "820K members",
-      host: "indiansubreddits.com",
-    },
-  },
-  {
-    name: "long",
-    values: {
-      eyebrow: "REVIEWED DIRECTORY",
-      badge: "spark",
-      subtitle: "", // hidden cleanly via hideIfEmpty -> re-centers middle column!
-      title: "Find active Indian communities on Reddit across every state.",
-      description:
-        "A curated, searchable index of India-focused subreddits across cities, languages, €uro/£/₹ finance, study, and careers.\nUpdated weekly with moderator checks.",
-      pills: ["Regions", "Languages", "Study & Work", "Finance", "Food & Travel", "Technology"],
-      statLabel: "Verified index",
-      host: "indiansubreddits.com",
-    },
-    styles: {
-      eyebrowBox: { backgroundColor: "#dbeafe", borderColor: "#93c5fd" },
-      eyebrow: { color: "#1d4ed8" },
-    },
-  },
-  {
-    name: "worstcase",
-    values: {
-      eyebrow: "STRESS TEST · FULL HEIGHT",
-      badge: "verified",
-      avatar: AVATAR,
-      subtitle: "Café · München · São Paulo · ₹1,250 · €99 · £45",
-      title: "Very long community headline exercising width-stepped font sizing and ellipsis truncation across two dense lines",
-      description:
-        "Line one with accented Latin characters: Éclair, naïve, résumé, jalapeño, über, façade.\nLine two with smart punctuation: “hello” — ‘world’… ±5°C · © 2026.\nLine three filling maximum height to push dirty-band coverage close to worst-case CPU load.",
-      pills: ["Karnataka", "Maharashtra", "Tamil Nadu", "Delhi NCR", "Kerala", "Gujarat", "West Bengal", "Telangana"],
-      statLabel: "1.42M members",
-      host: "indiansubreddits.com",
-    },
-  },
-];
-
 function stats(arr) {
   const s = [...arr].sort((a, b) => a - b);
-  const pct = (p) => s[Math.min(s.length - 1, Math.floor(s.length * p))];
-  return { min: s[0], median: pct(0.5), p95: pct(0.95), max: s[s.length - 1] };
+  return {
+    median: s[Math.floor(s.length / 2)],
+    p95: s[Math.min(s.length - 1, Math.floor(s.length * 0.95))],
+    min: s[0],
+    max: s[s.length - 1],
+  };
 }
 
 const wasmBytes = fs.readFileSync(WASM_PATH);
 const template = fs.readFileSync(`${OUT_DIR}/template.bin`);
 const atlas = fs.readFileSync(`${OUT_DIR}/atlas.bin`);
-const manifest = fs.readFileSync(`${OUT_DIR}/manifest.bin`);
 const meta = JSON.parse(fs.readFileSync(`${OUT_DIR}/meta.json`, "utf8"));
 const wasm = new WebAssembly.Module(wasmBytes);
-const compiled = { wasm, template, atlas, manifest, meta };
 
-console.log(`=== cf-og v2 Benchmark (Static/Dynamic Split + Mini-Flex IR + Dirty-Band RGB) ===`);
+console.log(`=== cf-og v2 Benchmark (Dynamic HTML + Optional SVG Background Fast Path) ===`);
 console.log(`Wasm binary  : ${wasmBytes.length.toLocaleString()} B raw / ${zlib.gzipSync(wasmBytes).length.toLocaleString()} B gzip`);
 console.log(`template.bin : ${template.length.toLocaleString()} B raw / ${zlib.gzipSync(template).length.toLocaleString()} B gzip (${meta.bandCount} bands @ ${meta.bandHeight}px, ${meta.templateDeflateBytes.toLocaleString()} B pre-deflated)`);
-console.log(`atlas.bin    : ${atlas.length.toLocaleString()} B raw / ${zlib.gzipSync(atlas).length.toLocaleString()} B gzip (${meta.fontSlots} font slots, ${Object.keys(meta.sprites).length} sprites)`);
-console.log(`manifest.bin : ${manifest.length.toLocaleString()} B raw (${meta.nodeCount} IR nodes, ${meta.slots.length} slots)\n`);
+console.log(`atlas.bin    : ${atlas.length.toLocaleString()} B raw / ${zlib.gzipSync(atlas).length.toLocaleString()} B gzip (${meta.fontSlots} font slots, ${Object.keys(meta.sprites).length} sprites)\n`);
 
 const totalGzip =
   zlib.gzipSync(wasmBytes).length +
   zlib.gzipSync(template).length +
-  zlib.gzipSync(atlas).length +
-  zlib.gzipSync(manifest).length;
+  zlib.gzipSync(atlas).length;
 console.log(`Total gzip   : ${(totalGzip / 1024).toFixed(2)} KiB\n`);
 
 fs.mkdirSync("dist", { recursive: true });
 
-// Cold render via ImageResponse
-const coldCompiled = { ...compiled };
+// 1. Dynamic HTML over pre-rasterized SVG background (`template.bin` dirty-band fast path)
+const bgRenderer = createHtmlRenderer({
+  wasm,
+  atlas,
+  template,
+  meta,
+  maxWidth: meta.width,
+  maxHeight: meta.height,
+});
+
+const BG_HTML_SAMPLES = [
+  {
+    name: "bg-bangalore",
+    html: `<div style="display:flex;position:relative;width:1200px;height:630px;flex-direction:column;">
+      <div style="display:flex;position:absolute;left:650px;top:90px;width:442px;height:36px;flex-direction:row;justify-content:flex-end;align-items:center;gap:10px;">
+        <img data-sprite="verified" style="width:24px;height:24px;border-radius:12px;" />
+        <div style="display:flex;flex-direction:row;align-items:center;height:32px;padding:0 14px;background-color:#f5e6dc;border-radius:6px;">
+          <span data-uppercase="true" data-max-lines="1" style="font-family:mono;font-size:15px;color:#a93511;">COMMUNITY DOSSIER</span>
+        </div>
+      </div>
+      <div style="display:flex;position:absolute;left:108px;top:152px;width:984px;height:320px;flex-direction:column;justify-content:center;align-items:start;gap:14px;">
+        <span data-max-lines="1" style="font-family:mono;font-size:17px;color:#a93511;max-width:940px;">Bangalore · Karnataka</span>
+        <h1 data-size-steps="52,44" data-max-lines="2" data-ellipsis="true" style="font-family:newsreader;font-size:60px;color:#181615;width:984px;max-width:984px;">r/bangalore</h1>
+        <p data-max-lines="3" data-ellipsis="true" style="font-family:jakarta;font-size:25px;color:#645e56;width:984px;max-width:984px;">News, city questions, local recommendations, café guides, and daily discussion — from ₹120 filter coffee to tech &amp; transit.</p>
+      </div>
+      <div style="display:flex;position:absolute;left:108px;top:500px;width:984px;height:76px;flex-direction:row;justify-content:space-between;align-items:center;gap:20px;">
+        <pill-list data-items="Karnataka,City,English,Bengaluru" data-baseline-offset="20" style="display:flex;flex-wrap:wrap;max-width:590px;gap:10px;row-gap:8px;height:30px;" data-pill-style="font-family:mono;font-size:15px;color:#181615;background-color:#f7f4ee;border:1px solid #ded7ca;border-radius:6px;padding:0 12px;" />
+        <div style="display:flex;flex-direction:row;align-items:center;gap:18px;">
+          <span data-max-lines="1" style="font-family:mono;font-size:16px;color:#181615;">820K members</span>
+          <span data-max-lines="1" style="font-family:mono;font-size:15px;color:#645e56;">indiansubreddits.com</span>
+        </div>
+      </div>
+    </div>`,
+  },
+  {
+    name: "bg-long",
+    html: `<div style="display:flex;position:relative;width:1200px;height:630px;flex-direction:column;">
+      <div style="display:flex;position:absolute;left:108px;top:152px;width:984px;height:320px;flex-direction:column;justify-content:center;align-items:start;gap:14px;">
+        <span data-max-lines="1" style="font-family:mono;font-size:17px;color:#a93511;">Pan-India · Technology &amp; Startups</span>
+        <h1 data-size-steps="52,44" data-max-lines="2" data-ellipsis="true" style="font-family:newsreader;font-size:60px;color:#181615;width:984px;max-width:984px;">r/developersIndia — Engineering, Careers &amp; Open Source</h1>
+        <p data-max-lines="3" data-ellipsis="true" style="font-family:jakarta;font-size:25px;color:#645e56;width:984px;max-width:984px;">A large community discussing systems programming, web performance, salaries (₹12L–₹80L), distributed databases, and open-source tooling built across India.</p>
+      </div>
+    </div>`,
+  },
+];
+
 const tCold0 = performance.now();
-const coldRes = new ImageResponse(coldCompiled, SAMPLES[0].values, { timingHeaders: true });
+const coldRes = new ImageResponse(BG_HTML_SAMPLES[0].html, {
+  renderer: bgRenderer,
+  width: meta.width,
+  height: meta.height,
+  timingHeaders: true,
+});
 const coldPng = new Uint8Array(await coldRes.arrayBuffer());
 const tCold = performance.now() - tCold0;
-verifyPngRgb(coldPng, meta.width, meta.height, "cold-bangalore");
+verifyPngRgb(coldPng, meta.width, meta.height, "cold-bg-bangalore");
 if (coldRes.headers.get("content-type") !== "image/png") {
   throw new Error(`Expected image/png content-type, got ${coldRes.headers.get("content-type")}`);
 }
@@ -196,126 +175,45 @@ if (!coldRes.headers.get("cache-control")?.includes("immutable")) {
   throw new Error(`Expected default immutable cache-control header`);
 }
 
-// Render & verify sample cards + debug card
-const renderer = createRenderer(compiled);
-const memBefore = renderer.memoryBytes();
-
-console.log(`Sample cards (via ImageResponse, 24-bit RGB truecolor):`);
-for (const s of SAMPLES) {
-  const res = new ImageResponse(compiled, s.values, {
-    renderer,
-    styles: s.styles,
+const memBefore = bgRenderer.memoryBytes();
+console.log(`Background fast path (dynamic HTML + template.bin):`);
+for (const s of BG_HTML_SAMPLES) {
+  const res = new ImageResponse(s.html, {
+    renderer: bgRenderer,
+    width: meta.width,
+    height: meta.height,
     timingHeaders: true,
   });
   const png = new Uint8Array(await res.arrayBuffer());
   verifyPngRgb(png, meta.width, meta.height, s.name);
   const outPath = `dist/v2-${s.name}.png`;
   fs.writeFileSync(outPath, png);
-  console.log(`  ${s.name.padEnd(10)}: ${png.length.toLocaleString().padStart(7)} B  (PASS -> ${outPath})`);
+  console.log(`  ${s.name.padEnd(14)}: ${png.length.toLocaleString().padStart(7)} B  (${res.headers.get("x-cf-og-nodes")} nodes, ${res.headers.get("x-cf-og-ir-bytes")} B IR, PASS -> ${outPath})`);
 }
 
-const dbgRes = new ImageResponse(compiled, SAMPLES[0].values, { renderer, debug: true });
-const dbgPng = new Uint8Array(await dbgRes.arrayBuffer());
-verifyPngRgb(dbgPng, meta.width, meta.height, "debug-bangalore");
-fs.writeFileSync("dist/v2-bangalore-debug.png", dbgPng);
-console.log(`  debug     : ${dbgPng.length.toLocaleString().padStart(7)} B  (PASS -> dist/v2-bangalore-debug.png)`);
-
-// Also test inline HTML + CSS + embedded <svg> template compilation end-to-end
-const htmlFallbackFonts = [];
-const dejavuPath = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
-if (fs.existsSync(dejavuPath)) htmlFallbackFonts.push(fs.readFileSync(dejavuPath));
-const htmlCompiled = await compileTemplate({
-  width: 1200,
-  height: 630,
-  bandHeight: 16,
-  filterMode: "none",
-  alphaBits: 8,
-  backgroundColor: "#0f172a",
-  templateHtml: `
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
-  <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0f172a"/>
-      <stop offset="100%" stop-color="#1e293b"/>
-    </linearGradient>
-    <radialGradient id="orb" cx="85%" cy="15%" r="55%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.28"/>
-      <stop offset="100%" stop-color="#0f172a" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <rect width="1200" height="630" fill="url(#bg)"/>
-  <rect width="1200" height="630" fill="url(#orb)"/>
-</svg>
-<div style="display: flex; flex-direction: column; justify-content: space-between; width: 1200px; height: 630px; padding: 72px 84px;">
-  <div style="display: flex; flex-direction: row; align-items: center; gap: 14px;">
-    <div style="display: flex; padding: 8px 16px; background-color: #38bdf826; border: 1px solid #38bdf866; border-radius: 99px;">
-      <slot name="badge" data-uppercase="true" style="font-family: mono; font-size: 16px; color: #7dd3fc; font-weight: 500;" />
-    </div>
-  </div>
-  <div style="display: flex; flex-direction: column; gap: 18px; width: 1032px;">
-    <slot name="title" data-max-lines="2" data-size-steps="56,46" data-ellipsis="true" style="font-family: newsreader; font-size: 68px; line-height: 1.1; color: #f8fafc; width: 1032px; max-width: 1032px;" />
-    <slot name="subtitle" data-max-lines="2" style="font-family: jakarta; font-size: 28px; line-height: 1.4; color: #cbd5e1; width: 920px; max-width: 920px;" />
-  </div>
-  <div style="display: flex; flex-direction: row; justify-content: space-between; align-items: center; width: 1032px;">
-    <pill-list name="tags" data-baseline-offset="21" style="display: flex; flex-wrap: wrap; max-width: 720px; gap: 10px; height: 32px;" data-pill-style="font-family: mono; font-size: 15px; color: #e2e8f0; background-color: #334155; border: 1px solid #475569; border-radius: 6px; padding: 0 12px;" />
-    <slot name="author" style="font-family: mono; font-size: 18px; color: #94a3b8;" />
-  </div>
-</div>`,
-  fonts: {
-    newsreader: fs.readFileSync("assets/fonts/newsreader-latin-600-normal.woff"),
-    jakarta: fs.readFileSync("assets/fonts/plus-jakarta-sans-latin-400-normal.woff"),
-    mono: fs.readFileSync("assets/fonts/ibm-plex-mono-latin-500-normal.woff"),
-  },
-  fallbackFonts: htmlFallbackFonts,
-});
-const htmlRes = new ImageResponse(
-  { wasm, ...htmlCompiled },
-  {
-    badge: "CF-OG V2 HTML",
-    title: "Workers-OG ergonomics inside 10 ms CPU",
-    subtitle: "Compiled from inline HTML + CSS + SVG at build time. Composited in truecolor RGB with zero halos.",
-    tags: ["Mini-Flex IR", "Dirty-Band PNG", "Unicode ₹ € £", "Zero Imports"],
-    author: "cf-og.dev",
-  },
-);
-const htmlPng = new Uint8Array(await htmlRes.arrayBuffer());
-verifyPngRgb(htmlPng, 1200, 630, "html-template");
-fs.writeFileSync("dist/v2-html-template.png", htmlPng);
-console.log(`  html-tpl  : ${htmlPng.length.toLocaleString().padStart(7)} B  (PASS -> dist/v2-html-template.png)`);
-
-// Warm benchmark across alternating cards
-const WARMUP = 20;
-const ITERS = 200;
-for (let i = 0; i < WARMUP; i++) {
-  const s = SAMPLES[i % SAMPLES.length];
-  renderer.render(s.values, { styles: s.styles });
+for (let i = 0; i < 20; i++) {
+  bgRenderer.render(BG_HTML_SAMPLES[i % BG_HTML_SAMPLES.length].html, {
+    width: meta.width,
+    height: meta.height,
+  });
 }
-const times = [];
-for (let i = 0; i < ITERS; i++) {
-  const s = SAMPLES[i % SAMPLES.length];
+const bgTimes = [];
+for (let i = 0; i < 200; i++) {
   const t0 = performance.now();
-  renderer.render(s.values, { styles: s.styles });
-  times.push(performance.now() - t0);
+  bgRenderer.render(BG_HTML_SAMPLES[i % BG_HTML_SAMPLES.length].html, {
+    width: meta.width,
+    height: meta.height,
+  });
+  bgTimes.push(performance.now() - t0);
 }
-const worstTimes = [];
-for (let i = 0; i < 60; i++) {
-  const t0 = performance.now();
-  renderer.render(SAMPLES[2].values);
-  worstTimes.push(performance.now() - t0);
-}
-const memAfter = renderer.memoryBytes();
-const st = stats(times);
-const ws = stats(worstTimes);
-
-console.log(`\nLinear memory: ${(memBefore / 1024).toFixed(0)} KB -> ${(memAfter / 1024).toFixed(0)} KB (growth: ${memAfter - memBefore} B)`);
+const memAfter = bgRenderer.memoryBytes();
+const bs = stats(bgTimes);
+console.log(`Linear memory (background): ${(memBefore / 1024).toFixed(0)} KB -> ${(memAfter / 1024).toFixed(0)} KB (growth: ${memAfter - memBefore} B)`);
 console.log(
-  `Mixed warm (${ITERS} iters, cold=${tCold.toFixed(3)} ms): median=${st.median.toFixed(3)} ms  p95=${st.p95.toFixed(3)} ms  min=${st.min.toFixed(3)} ms  max=${st.max.toFixed(3)} ms`,
-);
-console.log(
-  `Worst-case dense card (60 iters): median=${ws.median.toFixed(3)} ms  p95=${ws.p95.toFixed(3)} ms  min=${ws.min.toFixed(3)} ms  max=${ws.max.toFixed(3)} ms`,
+  `Background warm (200 iters, cold=${tCold.toFixed(3)} ms): median=${bs.median.toFixed(3)} ms  p95=${bs.p95.toFixed(3)} ms  min=${bs.min.toFixed(3)} ms  max=${bs.max.toFixed(3)} ms`,
 );
 
-// Dynamic per-request HTML/CSS -> Mini-Flex IR benchmark (template-less mode!)
+// 2. Pure dynamic HTML/CSS (no template.bin, pre-baked atlas only)
 const htmlRenderer = createHtmlRenderer({
   wasm,
   atlas,

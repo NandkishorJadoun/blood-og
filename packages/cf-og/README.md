@@ -8,8 +8,8 @@ See [docs/DESIGN.md](./docs/DESIGN.md) for the v2 binary format (`BOGT` / `BOGA`
 
 ## What's in v2
 
-- **Dynamic per-request HTML/CSS mode (primary API)**: `new ImageResponse(htmlString, { renderer, width, height })` via `createHtmlRenderer` — zero-dependency HTML/CSS parser (`packages/cf-og/src/ir-compiler.ts`) compiles arbitrary per-request HTML trees directly into `BOGF` Mini-Flex IR with solid / 2-stop CSS `linear-gradient` fills (or an optional `template.bin` background) and per-request `width`/`height` (up to `maxWidth × maxHeight`), with `0 B` Wasm memory growth.
-- **Optional compiled-template fast path**: `new ImageResponse(compiled, values, options)` — pre-baked static SVG chrome + pre-compressed dirty-band DEFLATE (`2–6 ms` warm CPU on Workers Free, even with radial gradients, drop shadows, and logos).
+- **Dynamic per-request HTML/CSS mode (sole authoring model)**: `new ImageResponse(html, { width, height })` — zero-dependency HTML/CSS parser (`packages/cf-og/src/ir-compiler.ts`) compiles arbitrary per-request HTML trees directly into `BOGF` Mini-Flex IR with solid / 2-stop CSS `linear-gradient` fills and per-request `width`/`height` (up to `maxWidth × maxHeight`), with `0 B` Wasm memory growth.
+- **Optional `background` fast path (`template.bin`)**: pass an SVG file path, raw SVG string, or UTF-8 bytes in `cfOg({ fonts, background })` to pre-rasterize static chrome and pre-compress dirty-band DEFLATE — keeping the exact same `new ImageResponse(html, { width, height })` call site while staying comfortably under Workers Free's 10 ms CPU limit.
 - **24-bit RGB truecolor compositing**: real Porter-Duff `source-over` alpha blending for text, rounded rects, borders, dynamic colors/opacity, and RGBA sprites/avatars — zero AA halos over gradients, glows, or drop shadows.
 - **Mini-Flex IR runtime layout** (zero recursion): `row`/`column`/`wrap`, `gap`/`rowGap`/`columnGap`, `padding`, `alignItems`, `justifyContent`, `flexGrow`, `position: absolute`, explicit `\n`, word wrap, ellipsis truncation (`…`), width-measured font-size stepping, conditional `hideIfEmpty`, and wrapping `<pill-list>`.
 - **Sorted-codepoint Atlas v2 (`BOGA`)**: O(log N) binary search across full 1–4 byte UTF-8, build-time `fallbackFonts` (e.g. `₹` + accented Latin + smart quotes + `€`/`£`/`·`/`…`), 8-bit or 4-bit alpha, and curated RGBA SVG sprites.
@@ -17,64 +17,11 @@ See [docs/DESIGN.md](./docs/DESIGN.md) for the v2 binary format (`BOGT` / `BOGA`
 
 ## Usage
 
-### 1. Build a reusable font atlas (`cf-og/build`)
+### Vite-first DX (`cf-og/vite`)
 
-```js
-import fs from "node:fs";
-import { buildFontAtlas } from "cf-og/build";
+`cf-og` is Vite-only as the public package story today (with Rspack / esbuild / other bundler adapters planned as thin layers over the shared internal helpers: `createHtmlRenderer`, `buildFontAtlas`, `prepareCfOgAssets`, and `generateVirtualModuleSource`).
 
-const { atlas, meta } = await buildFontAtlas({
-  fonts: {
-    sans: fs.readFileSync("fonts/inter-regular.woff"),
-    mono: fs.readFileSync("fonts/ibm-plex-mono.woff"),
-  },
-  fontSlots: {
-    title48: { font: "sans", size: 48, weight: 700, lineHeight: 56 },
-    body24: { font: "sans", size: 24, weight: 400, lineHeight: 32 },
-    mono16: { font: "mono", size: 16, weight: 500, lineHeight: 22 },
-  },
-});
-
-fs.writeFileSync("assets/atlas.bin", atlas);
-fs.writeFileSync("assets/meta.json", JSON.stringify(meta, null, 2));
-```
-
-### 2. Render arbitrary HTML/CSS in a Cloudflare Worker (`cf-og`)
-
-```js
-import wasm from "cf-og/wasm";
-import atlas from "./assets/atlas.bin";
-import meta from "./assets/meta.json";
-import { ImageResponse, createHtmlRenderer } from "cf-og";
-
-const renderer = createHtmlRenderer({
-  wasm,
-  atlas,
-  meta,
-  maxWidth: 1200,
-  maxHeight: 630,
-});
-
-export default {
-  async fetch(request) {
-    const title = new URL(request.url).searchParams.get("title") ?? "Hello from cf-og";
-
-    return new ImageResponse(
-      `<div style="display:flex;flex-direction:column;justify-content:center;width:100vw;height:100vh;padding:72px;gap:20px;background:linear-gradient(180deg,#0f172a,#1e293b);">
-         <h1 data-max-lines="2" data-ellipsis="true" style="font-family:sans;font-size:48px;color:#f8fafc;">${title}</h1>
-         <p style="font-family:sans;font-size:24px;color:#cbd5e1;">Rendered on Cloudflare Workers with zero Wasm memory growth.</p>
-       </div>`,
-      { renderer, width: 1200, height: 630, timingHeaders: true },
-    );
-  },
-};
-```
-
-`ImageResponse` defaults to `content-type: image/png` and `cache-control: public, immutable, no-transform, max-age=31536000` (switched to `no-cache, no-store` when `debug: true` unless overridden).
-
-### Vite plugin (`cf-og/vite`)
-
-If your Cloudflare Worker uses Vite, `cf-og/vite` builds and caches the atlas automatically (with HMR invalidation) and exposes a pre-bound `virtual:cf-og` module (zero runtime dependency on `vite`):
+Configure `cfOg()` (or `cfOg({ ... })`) in `vite.config.ts` and import `{ ImageResponse }` from `"virtual:cf-og"`:
 
 ```js
 // vite.config.ts
@@ -82,11 +29,16 @@ import { cfOg } from "cf-og/vite";
 
 export default {
   plugins: [
+    // Zero-config: uses bundled Bitter 600 Latin WOFF under "serif".
+    // Passing `fonts` replaces it completely (zero default font overhead).
     cfOg({
       fonts: {
         sans: "./fonts/inter-regular.woff",
         mono: "./fonts/ibm-plex-mono.woff",
       },
+      // Optional: pre-rasterize & pre-deflate a static SVG background into template.bin
+      // (file path, raw SVG string, or UTF-8 bytes) for the dirty-band fast path.
+      background: "./og-bg.svg",
     }),
   ],
 };
@@ -99,7 +51,7 @@ import { ImageResponse } from "virtual:cf-og";
 export default {
   async fetch() {
     return new ImageResponse(
-      `<div style="display:flex;width:100vw;height:100vh;padding:72px;background:#0f172a;color:#f8fafc;">
+      `<div style="display:flex;width:100vw;height:100vh;padding:72px;color:#f8fafc;">
          <h1 style="font-family:sans;font-size:44px;">Hello from Vite + cf-og</h1>
        </div>`,
       { width: 1200, height: 630 },
@@ -108,44 +60,11 @@ export default {
 };
 ```
 
-When `fontSlots` is omitted, `cf-og/vite` generates slots at `16`, `20`, `24`, `32`, `44`, and `60px` per font family. Add `/// <reference types="cf-og/vite/client" />` to your `env.d.ts` for `virtual:cf-og` TypeScript types. Pass `config: "./og.config.mjs"` or `template: { ... }` to also export `compiled` and `templateRenderer`. See [examples/vite/](./examples/vite/) for a complete starter template.
+When `background` is set, `cf-og/vite` pre-rasterizes and pre-deflates the SVG into a cached `template.bin` (watching file paths for HMR invalidation) and passes it to `createHtmlRenderer`. Calls to `new ImageResponse(html, { width, height })` automatically use the pre-compressed dirty-band fast path whenever `width × height` matches the background dimensions (pass `useTemplate: false` to override).
 
-### Optional: Compiled template fast path (`template.bin`)
+When `fontSlots` is omitted, `cf-og/vite` generates slots at `16`, `20`, `24`, `32`, `44`, and `60px` per font family. Add `/// <reference types="cf-og/vite/client" />` to your `env.d.ts` for `virtual:cf-og` TypeScript types. See [examples/vite/](./examples/vite/) for a complete starter template.
 
-If you have heavy static backgrounds (radial gradients, drop shadows, SVG logos, or `1200×630` diagonal gradients) and need to stay strictly under Cloudflare Workers Free's **10 ms CPU limit** (`3–6 ms` warm median CPU), pre-compile a template at build time:
-
-```sh
-node packages/cf-og/bin/cf-og.mjs compile og.config.mjs --out assets/out
-```
-
-```js
-import wasm from "cf-og/wasm";
-import { bindWasm } from "./assets/out/index.js";
-import { ImageResponse } from "cf-og";
-
-const compiled = bindWasm(wasm);
-
-export default {
-  async fetch() {
-    return new ImageResponse(
-      compiled,
-      {
-        title: "r/bangalore",
-        description: "News, café guides, and daily discussion — from ₹120 filter coffee to tech & transit.",
-        pills: ["Karnataka", "City", "English", "Bengaluru"],
-      },
-      {
-        debug: false,
-        timingHeaders: true,
-        styles: {
-          eyebrowBox: { backgroundColor: "#dbeafe", borderColor: "#93c5fd" },
-          eyebrow: { color: "#1d4ed8" },
-        },
-      },
-    );
-  },
-};
-```
+`ImageResponse` defaults to `content-type: image/png` and `cache-control: public, immutable, no-transform, max-age=31536000` (switched to `no-cache, no-store` when `debug: true` unless overridden).
 
 ## Benchmarks (`cf-og` v2)
 

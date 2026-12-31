@@ -28,9 +28,6 @@
   "engines": {
     "node": ">=20"
   },
-  "bin": {
-    "cf-og": "./bin/cf-og.mjs"
-  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -54,8 +51,9 @@
     "dist/*.d.ts",
     "dist/*.map",
     "dist/cf_og.wasm",
-    "client.d.ts",
-    "bin"
+    "assets/bitter-latin-600-normal.woff",
+    "assets/Bitter-OFL.txt",
+    "client.d.ts"
   ],
   "scripts": {
     "build:ts": "tsdown",
