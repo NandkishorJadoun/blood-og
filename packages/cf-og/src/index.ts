@@ -1,16 +1,12 @@
+import type { AtlasFontInfo, CompileHtmlRuntimeOptions, CompileHtmlRuntimeResult, RgbaImageInput, RuntimeIRMeta, SlotKind, SlotValue } from './ir-compiler.js'
 // cf-og v2 runtime (Cloudflare Workers, Node, Bun compatible — zero Node built-ins)
 import {
-  compileHtmlToRuntimeIR,
-  type AtlasFontInfo,
-  type CompileHtmlRuntimeOptions,
-  type CompileHtmlRuntimeResult,
-  type RgbaImageInput,
-  type RuntimeIRMeta,
-  type SlotKind,
-  type SlotValue,
-} from "./ir-compiler.js";
 
-export { compileHtmlToRuntimeIR };
+  compileHtmlToRuntimeIR,
+
+} from './ir-compiler.js'
+
+export { compileHtmlToRuntimeIR }
 export type {
   AtlasFontInfo,
   CompileHtmlRuntimeOptions,
@@ -19,90 +15,90 @@ export type {
   RuntimeIRMeta,
   SlotKind,
   SlotValue,
-};
+}
 
 export interface CompiledTemplateMeta {
-  version: number;
-  colorMode: "rgb";
-  width: number;
-  height: number;
-  bandHeight: number;
-  bandCount: number;
-  filterMode: "none" | "sub";
-  nodeCount: number;
-  slots: string[];
-  slotKinds: SlotKind[];
-  nodes: Record<string, number>;
-  sprites: Record<string, number>;
-  fontSlots: number;
-  fonts?: AtlasFontInfo[];
-  templateDeflateBytes: number;
+  version: number
+  colorMode: 'rgb'
+  width: number
+  height: number
+  bandHeight: number
+  bandCount: number
+  filterMode: 'none' | 'sub'
+  nodeCount: number
+  slots: string[]
+  slotKinds: SlotKind[]
+  nodes: Record<string, number>
+  sprites: Record<string, number>
+  fontSlots: number
+  fonts?: AtlasFontInfo[]
+  templateDeflateBytes: number
 }
 
 export interface HtmlRenderResult {
-  png: Uint8Array<ArrayBuffer>;
-  cold: boolean;
-  nodeCount: number;
-  irBytes: number;
+  png: Uint8Array<ArrayBuffer>
+  cold: boolean
+  nodeCount: number
+  irBytes: number
 }
 
 export interface HtmlRendererConfig {
-  wasm: WebAssembly.Module;
-  atlas: Uint8Array | ArrayBuffer;
-  template?: Uint8Array | ArrayBuffer | null;
+  wasm: WebAssembly.Module
+  atlas: Uint8Array | ArrayBuffer
+  template?: Uint8Array | ArrayBuffer | null
   meta: Partial<CompiledTemplateMeta> & {
-    fonts?: AtlasFontInfo[];
-    sprites?: Record<string, number>;
-  };
-  maxWidth?: number;
-  maxHeight?: number;
-  bandHeight?: number;
-  maxNodes?: number;
-  maxSlots?: number;
-  maxManifestBytes?: number;
-  maxPayloadBytes?: number;
+    fonts?: AtlasFontInfo[]
+    sprites?: Record<string, number>
+  }
+  maxWidth?: number
+  maxHeight?: number
+  bandHeight?: number
+  maxNodes?: number
+  maxSlots?: number
+  maxManifestBytes?: number
+  maxPayloadBytes?: number
 }
 
 export interface HtmlRenderOptions {
-  width?: number;
-  height?: number;
-  debug?: boolean;
-  debugColor?: string;
-  values?: Record<string, SlotValue>;
-  useTemplate?: boolean;
+  width?: number
+  height?: number
+  debug?: boolean
+  debugColor?: string
+  values?: Record<string, SlotValue>
+  useTemplate?: boolean
 }
 
 export interface HtmlOgRenderer {
-  memoryBytes(): number;
-  render(html: string, options?: HtmlRenderOptions): HtmlRenderResult;
+  memoryBytes: () => number
+  render: (html: string, options?: HtmlRenderOptions) => HtmlRenderResult
 }
 
 export interface HtmlImageResponseOptions {
-  status?: number;
-  statusText?: string;
-  headers?: HeadersInit;
-  width?: number;
-  height?: number;
-  debug?: boolean;
-  debugColor?: string;
-  values?: Record<string, SlotValue>;
-  useTemplate?: boolean;
-  renderer?: HtmlOgRenderer;
-  wasm?: WebAssembly.Module;
-  atlas?: Uint8Array | ArrayBuffer;
-  template?: Uint8Array | ArrayBuffer | null;
-  meta?: HtmlRendererConfig["meta"];
-  maxWidth?: number;
-  maxHeight?: number;
-  timingHeaders?: boolean;
+  status?: number
+  statusText?: string
+  headers?: HeadersInit
+  width?: number
+  height?: number
+  debug?: boolean
+  debugColor?: string
+  values?: Record<string, SlotValue>
+  useTemplate?: boolean
+  renderer?: HtmlOgRenderer
+  wasm?: WebAssembly.Module
+  atlas?: Uint8Array | ArrayBuffer
+  template?: Uint8Array | ArrayBuffer | null
+  meta?: HtmlRendererConfig['meta']
+  maxWidth?: number
+  maxHeight?: number
+  timingHeaders?: boolean
 }
 
 interface BloodOgWasmExports {
-  memory: WebAssembly.Memory;
-  __wasm_call_ctors?: () => void;
-  blood_alloc(bytes: number, align: number): number;
-  og_init_crc_table(crcPtr: number, crcLen: number): void;
-  og_render(
+  memory: WebAssembly.Memory
+  __wasm_call_ctors?: () => void
+  blood_alloc: (bytes: number, align: number) => number
+  og_init_crc_table: (crcPtr: number, crcLen: number) => void
+  og_render: (
     rawPtr: number,
     rawLen: number,
     tplPtr: number,
@@ -123,25 +119,27 @@ interface BloodOgWasmExports {
     scratchLen: number,
     bandBufPtr: number,
     bandBufLen: number,
-  ): number;
+  ) => number
 }
 
-const DEFAULT_PAYLOAD_CAP = 256 * 1024;
-const DEFAULT_MANIFEST_CAP = 16 * 1024;
-const OUT_CAP_EXTRA = 64 * 1024;
-const CRC_TABLE_U32 = 256;
-const HASH_U32 = 8192;
+const DEFAULT_PAYLOAD_CAP = 256 * 1024
+const DEFAULT_MANIFEST_CAP = 16 * 1024
+const OUT_CAP_EXTRA = 64 * 1024
+const CRC_TABLE_U32 = 256
+const HASH_U32 = 8192
 
 function toUint8Array(input: Uint8Array | ArrayBuffer | ArrayBufferView): Uint8Array {
-  if (input instanceof Uint8Array) return input;
-  if (input instanceof ArrayBuffer) return new Uint8Array(input);
+  if (input instanceof Uint8Array)
+    return input
+  if (input instanceof ArrayBuffer)
+    return new Uint8Array(input)
   if (ArrayBuffer.isView(input)) {
-    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
   }
-  throw new TypeError("Expected Uint8Array, ArrayBuffer, or TypedArray");
+  throw new TypeError('Expected Uint8Array, ArrayBuffer, or TypedArray')
 }
 
-const htmlRendererCache = new WeakMap<object, HtmlOgRenderer>();
+const htmlRendererCache = new WeakMap<object, HtmlOgRenderer>()
 
 /**
  * Create a reusable dynamic HTML/CSS -> Mini-Flex IR renderer.
@@ -153,117 +151,121 @@ const htmlRendererCache = new WeakMap<object, HtmlOgRenderer>();
  * dirty-band fast path unless `useTemplate: false` is passed.
  */
 export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
-  const wasmModule = config.wasm;
-  const atlasBytes = toUint8Array(config.atlas);
-  const templateBytes = config.template ? toUint8Array(config.template) : null;
-  const meta = config.meta;
+  const wasmModule = config.wasm
+  const atlasBytes = toUint8Array(config.atlas)
+  const templateBytes = config.template
+    ? toUint8Array(config.template)
+    : null
+  const meta = config.meta
 
-  const maxWidth = config.maxWidth ?? meta?.width ?? 1200;
-  const maxHeight = config.maxHeight ?? meta?.height ?? 630;
-  const bandHeight = config.bandHeight ?? meta?.bandHeight ?? 16;
-  const maxBandCount = Math.ceil(maxHeight / bandHeight);
-  const maxNodes = config.maxNodes ?? 128;
-  const maxSlots = config.maxSlots ?? 64;
-  const maxManifestBytes = config.maxManifestBytes ?? DEFAULT_MANIFEST_CAP;
-  const maxPayloadBytes = config.maxPayloadBytes ?? DEFAULT_PAYLOAD_CAP;
+  const maxWidth = config.maxWidth ?? meta?.width ?? 1200
+  const maxHeight = config.maxHeight ?? meta?.height ?? 630
+  const bandHeight = config.bandHeight ?? meta?.bandHeight ?? 16
+  const maxBandCount = Math.ceil(maxHeight / bandHeight)
+  const maxNodes = config.maxNodes ?? 128
+  const maxSlots = config.maxSlots ?? 64
+  const maxManifestBytes = config.maxManifestBytes ?? DEFAULT_MANIFEST_CAP
+  const maxPayloadBytes = config.maxPayloadBytes ?? DEFAULT_PAYLOAD_CAP
 
-  const maxRowBytes = maxWidth * 3;
-  const maxRowStride = maxRowBytes + 1;
-  const rawLen = maxHeight * maxRowBytes;
-  const bandBufLen = bandHeight * maxRowStride;
-  const outCap = Math.ceil(rawLen * 1.16) + OUT_CAP_EXTRA;
-  const scratchU32 = Math.max(128, maxNodes * 13 + maxBandCount + maxSlots * 3);
+  const maxRowBytes = maxWidth * 3
+  const maxRowStride = maxRowBytes + 1
+  const rawLen = maxHeight * maxRowBytes
+  const bandBufLen = bandHeight * maxRowStride
+  const outCap = Math.ceil(rawLen * 1.16) + OUT_CAP_EXTRA
+  const scratchU32 = Math.max(128, maxNodes * 13 + maxBandCount + maxSlots * 3)
 
-  const instance = new WebAssembly.Instance(wasmModule, {});
-  const e = instance.exports as unknown as BloodOgWasmExports;
-  if (typeof e.__wasm_call_ctors === "function") e.__wasm_call_ctors();
+  const instance = new WebAssembly.Instance(wasmModule, {})
+  const e = instance.exports as unknown as BloodOgWasmExports
+  if (typeof e.__wasm_call_ctors === 'function')
+    e.__wasm_call_ctors()
 
   const alloc = (bytes: number): number => {
-    const ptr = e.blood_alloc(Math.max(16, bytes), 16) >>> 0;
-    if (ptr === 0) throw new Error(`blood_alloc(${bytes}) failed`);
-    return ptr;
-  };
+    const ptr = e.blood_alloc(Math.max(16, bytes), 16) >>> 0
+    if (ptr === 0)
+      throw new Error(`blood_alloc(${bytes}) failed`)
+    return ptr
+  }
 
-  const rawPtr = alloc(rawLen);
-  const tplLen = templateBytes ? templateBytes.length : 0;
-  const tplPtr = alloc(tplLen);
-  const atlasPtr = alloc(atlasBytes.length);
-  const manifestPtr = alloc(maxManifestBytes);
-  const payloadPtr = alloc(maxPayloadBytes);
-  const outPtr = alloc(outCap);
-  const crcPtr = alloc(CRC_TABLE_U32 * 4);
-  const hashPtr = alloc(HASH_U32 * 4);
-  const scratchPtr = alloc(scratchU32 * 4);
-  const bandBufPtr = alloc(bandBufLen);
+  const rawPtr = alloc(rawLen)
+  const tplLen = templateBytes ? templateBytes.length : 0
+  const tplPtr = alloc(tplLen)
+  const atlasPtr = alloc(atlasBytes.length)
+  const manifestPtr = alloc(maxManifestBytes)
+  const payloadPtr = alloc(maxPayloadBytes)
+  const outPtr = alloc(outCap)
+  const crcPtr = alloc(CRC_TABLE_U32 * 4)
+  const hashPtr = alloc(HASH_U32 * 4)
+  const scratchPtr = alloc(scratchU32 * 4)
+  const bandBufPtr = alloc(bandBufLen)
 
   if (templateBytes) {
-    new Uint8Array(e.memory.buffer, tplPtr, templateBytes.length).set(templateBytes);
+    new Uint8Array(e.memory.buffer, tplPtr, templateBytes.length).set(templateBytes)
   }
-  new Uint8Array(e.memory.buffer, atlasPtr, atlasBytes.length).set(atlasBytes);
-  e.og_init_crc_table(crcPtr, CRC_TABLE_U32);
+  new Uint8Array(e.memory.buffer, atlasPtr, atlasBytes.length).set(atlasBytes)
+  e.og_init_crc_table(crcPtr, CRC_TABLE_U32)
 
-  let coldFlag = true;
+  let coldFlag = true
 
   return {
     memoryBytes(): number {
-      return e.memory.buffer.byteLength;
+      return e.memory.buffer.byteLength
     },
     render(html: string, renderOpts: HtmlRenderOptions = {}): HtmlRenderResult {
-      const wasCold = coldFlag;
-      coldFlag = false;
+      const wasCold = coldFlag
+      coldFlag = false
 
-      const width = renderOpts.width ?? meta?.width ?? maxWidth;
-      const height = renderOpts.height ?? meta?.height ?? maxHeight;
+      const width = renderOpts.width ?? meta?.width ?? maxWidth
+      const height = renderOpts.height ?? meta?.height ?? maxHeight
       if (width <= 0 || height <= 0 || width > maxWidth || height > maxHeight) {
         throw new Error(
           `cf-og: dimensions ${width}x${height} exceed renderer max ${maxWidth}x${maxHeight}`,
-        );
+        )
       }
 
       const useTemplate = Boolean(
-        templateBytes &&
-          renderOpts.useTemplate !== false &&
-          width === meta?.width &&
-          height === meta?.height,
-      );
+        templateBytes
+        && renderOpts.useTemplate !== false
+        && width === meta?.width
+        && height === meta?.height,
+      )
 
       const compiled = compileHtmlToRuntimeIR(html, {
         meta,
         width,
         height,
         bandHeight,
-        debugColor: renderOpts.debugColor ?? "#38bdf8",
+        debugColor: renderOpts.debugColor ?? '#38bdf8',
         solidBg: !useTemplate,
         debug: Boolean(renderOpts.debug),
         values: renderOpts.values ?? {},
-      });
+      })
 
       if (compiled.nodeCount > maxNodes) {
         throw new Error(
           `cf-og: HTML node count (${compiled.nodeCount}) exceeds maxNodes (${maxNodes})`,
-        );
+        )
       }
       if (compiled.slotCount > maxSlots) {
         throw new Error(
           `cf-og: HTML slot count (${compiled.slotCount}) exceeds maxSlots (${maxSlots})`,
-        );
+        )
       }
       if (compiled.manifest.length > maxManifestBytes) {
         throw new Error(
           `cf-og: IR manifest (${compiled.manifest.length} B) exceeds maxManifestBytes (${maxManifestBytes} B)`,
-        );
+        )
       }
       if (compiled.payload.length > maxPayloadBytes) {
         throw new Error(
           `cf-og: payload (${compiled.payload.length} B) exceeds maxPayloadBytes (${maxPayloadBytes} B)`,
-        );
+        )
       }
 
-      new Uint8Array(e.memory.buffer, manifestPtr, compiled.manifest.length).set(compiled.manifest);
-      new Uint8Array(e.memory.buffer, payloadPtr, compiled.payload.length).set(compiled.payload);
+      new Uint8Array(e.memory.buffer, manifestPtr, compiled.manifest.length).set(compiled.manifest)
+      new Uint8Array(e.memory.buffer, payloadPtr, compiled.payload.length).set(compiled.payload)
 
-      const len =
-        e.og_render(
+      const len
+        = e.og_render(
           rawPtr,
           rawLen,
           tplPtr,
@@ -284,29 +286,29 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
           scratchU32,
           bandBufPtr,
           bandBufLen,
-        ) >>> 0;
+        ) >>> 0
 
       if (len === 0) {
-        throw new Error("cf-og: dynamic HTML og_render returned 0");
+        throw new Error('cf-og: dynamic HTML og_render returned 0')
       }
 
-      const png = new Uint8Array(e.memory.buffer, outPtr, len).slice();
+      const png = new Uint8Array(e.memory.buffer, outPtr, len).slice()
       return {
         png,
         cold: wasCold,
         nodeCount: compiled.nodeCount,
         irBytes: compiled.manifest.length,
-      };
+      }
     },
-  };
+  }
 }
 
 function getCachedHtmlRenderer(options: HtmlImageResponseOptions): HtmlOgRenderer {
-  const key = options.atlas as object | undefined;
+  const key = options.atlas as object | undefined
   if (!key) {
-    throw new Error("cf-og: ImageResponse requires `renderer` or `wasm`/`atlas`/`meta`");
+    throw new Error('cf-og: ImageResponse requires `renderer` or `wasm`/`atlas`/`meta`')
   }
-  let cached = htmlRendererCache.get(key);
+  let cached = htmlRendererCache.get(key)
   if (!cached) {
     if (options.wasm && options.atlas && options.meta) {
       cached = createHtmlRenderer({
@@ -316,15 +318,16 @@ function getCachedHtmlRenderer(options: HtmlImageResponseOptions): HtmlOgRendere
         meta: options.meta,
         maxWidth: options.maxWidth,
         maxHeight: options.maxHeight,
-      });
-    } else {
-      throw new Error(
-        "cf-og: ImageResponse requires `wasm`, `atlas`, and `meta` when `renderer` is omitted",
-      );
+      })
     }
-    htmlRendererCache.set(key, cached);
+    else {
+      throw new Error(
+        'cf-og: ImageResponse requires `wasm`, `atlas`, and `meta` when `renderer` is omitted',
+      )
+    }
+    htmlRendererCache.set(key, cached)
   }
-  return cached;
+  return cached
 }
 
 /**
@@ -333,7 +336,7 @@ function getCachedHtmlRenderer(options: HtmlImageResponseOptions): HtmlOgRendere
  */
 export class ImageResponse extends Response {
   constructor(html: string, options: HtmlImageResponseOptions = {}) {
-    const renderer = options.renderer ?? getCachedHtmlRenderer(options);
+    const renderer = options.renderer ?? getCachedHtmlRenderer(options)
     const res = renderer.render(html, {
       width: options.width,
       height: options.height,
@@ -341,31 +344,31 @@ export class ImageResponse extends Response {
       debugColor: options.debugColor,
       values: options.values,
       useTemplate: options.useTemplate,
-    });
+    })
 
-    const headers = new Headers(options.headers);
-    if (!headers.has("content-type")) {
-      headers.set("content-type", "image/png");
+    const headers = new Headers(options.headers)
+    if (!headers.has('content-type')) {
+      headers.set('content-type', 'image/png')
     }
-    if (!headers.has("cache-control")) {
+    if (!headers.has('cache-control')) {
       headers.set(
-        "cache-control",
+        'cache-control',
         options.debug
-          ? "no-cache, no-store"
-          : "public, immutable, no-transform, max-age=31536000",
-      );
+          ? 'no-cache, no-store'
+          : 'public, immutable, no-transform, max-age=31536000',
+      )
     }
     if (options.timingHeaders) {
-      headers.set("x-cf-og-cold", res.cold ? "1" : "0");
-      headers.set("x-cf-og-bytes", String(res.png.length));
-      headers.set("x-cf-og-nodes", String(res.nodeCount));
-      headers.set("x-cf-og-ir-bytes", String(res.irBytes));
+      headers.set('x-cf-og-cold', res.cold ? '1' : '0')
+      headers.set('x-cf-og-bytes', String(res.png.length))
+      headers.set('x-cf-og-nodes', String(res.nodeCount))
+      headers.set('x-cf-og-ir-bytes', String(res.irBytes))
     }
 
     super(res.png, {
       status: options.status ?? 200,
       statusText: options.statusText,
       headers,
-    });
+    })
   }
 }

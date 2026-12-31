@@ -1,16 +1,21 @@
 {
   "compilerOptions": {
     "target": "es2024",
+    "jsx": "preserve",
     "module": "preserve",
     "moduleResolution": "bundler",
-    "jsx": "preserve",
+    "types": ["node"],
+    "allowImportingTsExtensions": true,
     "strict": true,
     "noEmit": true,
-    "allowImportingTsExtensions": true,
-    "skipLibCheck": true,
-    "types": ["node"]
+    "esModuleInterop": true,
+    "verbatimModuleSyntax": true,
+    "skipDefaultLibCheck": true,
+    "skipLibCheck": true
   },
   "include": [
+    "bench/**/*.ts",
+    "eslint.config.ts",
     "packages/*/src/**/*.ts",
     "playground/**/*.ts",
     "playground/.cloudflare/types"

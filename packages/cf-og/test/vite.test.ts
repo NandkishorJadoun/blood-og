@@ -1,193 +1,212 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, describe, expect, it } from 'vitest'
 import {
+  cfOg,
   DEFAULT_FONT_FAMILY,
   DEFAULT_FONT_SIZES,
-  cfOg,
   generateVirtualModuleSource,
   prepareCfOgAssets,
-} from "../src/vite.js";
+} from '../src/vite.js'
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const monoFontPath = path.resolve(
   __dirname,
-  "../../../assets/fonts/ibm-plex-mono-latin-500-normal.woff",
-);
-const tmpDirs: string[] = [];
+  '../../../assets/fonts/ibm-plex-mono-latin-500-normal.woff',
+)
+const tmpDirs: string[] = []
 
 function makeTmpDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cf-og-vite-test-"));
-  tmpDirs.push(dir);
-  return dir;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-og-vite-test-'))
+  tmpDirs.push(dir)
+  return dir
 }
 
 afterEach(() => {
   while (tmpDirs.length > 0) {
-    fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+    fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true })
   }
-});
+})
 
-describe("cf-og/vite", () => {
-  it("falls back to bundled Bitter 600 default font when fonts is omitted or empty", async () => {
-    const root = makeTmpDir();
-    const cacheDir = path.join(root, "cache");
+describe('cf-og/vite', () => {
+  it('falls back to bundled Bitter 600 default font when fonts is omitted or empty', async () => {
+    const root = makeTmpDir()
+    const cacheDir = path.join(root, 'cache')
 
-    const omitted = await prepareCfOgAssets({ cacheDir, codepoints: [0x20, 0x41, 0x42] }, root);
-    expect(omitted.cacheHit).toBe(false);
-    expect(omitted.watchFiles).toHaveLength(0);
-    expect(omitted.meta.fonts).toHaveLength(DEFAULT_FONT_SIZES.length);
-    expect(omitted.meta.fonts?.every((f) => f.font === DEFAULT_FONT_FAMILY)).toBe(true);
-    expect(fs.existsSync(omitted.atlasPath)).toBe(true);
-    expect(fs.statSync(omitted.atlasPath).size).toBeGreaterThan(0);
+    const omitted = await prepareCfOgAssets({
+      cacheDir,
+      codepoints: [0x20, 0x41, 0x42],
+    }, root)
+    expect(omitted.cacheHit).toBe(false)
+    expect(omitted.watchFiles).toHaveLength(0)
+    expect(omitted.meta.fonts).toHaveLength(DEFAULT_FONT_SIZES.length)
+    expect(omitted.meta.fonts?.every(f => f.font === DEFAULT_FONT_FAMILY)).toBe(true)
+    expect(fs.existsSync(omitted.atlasPath)).toBe(true)
+    expect(fs.statSync(omitted.atlasPath).size).toBeGreaterThan(0)
 
     const empty = await prepareCfOgAssets(
-      { fonts: {}, cacheDir, codepoints: [0x20, 0x41, 0x42] },
+      {
+        fonts: {},
+        cacheDir,
+        codepoints: [0x20, 0x41, 0x42],
+      },
       root,
-    );
-    expect(empty.cacheHit).toBe(true);
-    expect(empty.hash).toBe(omitted.hash);
+    )
+    expect(empty.cacheHit).toBe(true)
+    expect(empty.hash).toBe(omitted.hash)
 
     // Zero-arg cfOg() should work out of the box
-    const plugin = cfOg();
-    plugin.configResolved?.({ root });
-    expect(plugin.resolveId?.("virtual:cf-og")).toBe("\0virtual:cf-og");
-    const loaded = await plugin.load?.call({}, "\0virtual:cf-og");
-    expect(loaded).toContain('import wasm from "cf-og/wasm";');
-    expect(loaded).toContain(`"font": "${DEFAULT_FONT_FAMILY}"`);
-    expect(loaded).toContain("export class ImageResponse extends BaseImageResponse");
-  });
+    const plugin = cfOg()
+    plugin.configResolved?.({ root })
+    expect(plugin.resolveId?.('virtual:cf-og')).toBe('\0virtual:cf-og')
+    const loaded = await plugin.load?.call({}, '\0virtual:cf-og')
+    expect(loaded).toContain('import wasm from "cf-og/wasm";')
+    expect(loaded).toContain(`"font": "${DEFAULT_FONT_FAMILY}"`)
+    expect(loaded).toContain('export class ImageResponse extends BaseImageResponse')
+  })
 
-  it("resolves virtual:cf-og, builds atlas with default sizes, reuses cache, and omits template when background is absent", async () => {
-    const root = makeTmpDir();
-    const cacheDir = path.join(root, "cache");
+  it('resolves virtual:cf-og, builds atlas with default sizes, reuses cache, and omits template when background is absent', async () => {
+    const root = makeTmpDir()
+    const cacheDir = path.join(root, 'cache')
     const plugin = cfOg({
       fonts: { mono: monoFontPath },
       cacheDir,
-    });
+    })
 
-    plugin.configResolved?.({ root });
-    expect(plugin.resolveId?.("virtual:cf-og")).toBe("\0virtual:cf-og");
-    expect(plugin.resolveId?.("other-module")).toBeNull();
+    plugin.configResolved?.({ root })
+    expect(plugin.resolveId?.('virtual:cf-og')).toBe('\0virtual:cf-og')
+    expect(plugin.resolveId?.('other-module')).toBeNull()
 
     const first = await prepareCfOgAssets(
-      { fonts: { mono: monoFontPath }, cacheDir, codepoints: [0x20, 0x41, 0x42] },
+      {
+        fonts: { mono: monoFontPath },
+        cacheDir,
+        codepoints: [0x20, 0x41, 0x42],
+      },
       root,
-    );
-    expect(first.cacheHit).toBe(false);
-    expect(first.templatePath).toBeUndefined();
-    expect(first.meta.fonts).toHaveLength(DEFAULT_FONT_SIZES.length);
-    expect(first.meta.fonts?.map((f) => f.size)).toEqual([...DEFAULT_FONT_SIZES]);
-    expect(first.meta.fonts?.every((f) => f.font === "mono")).toBe(true);
-    expect(fs.existsSync(first.atlasPath)).toBe(true);
-    expect(fs.existsSync(first.metaPath)).toBe(true);
+    )
+    expect(first.cacheHit).toBe(false)
+    expect(first.templatePath).toBeUndefined()
+    expect(first.meta.fonts).toHaveLength(DEFAULT_FONT_SIZES.length)
+    expect(first.meta.fonts?.map(f => f.size)).toEqual([...DEFAULT_FONT_SIZES])
+    expect(first.meta.fonts?.every(f => f.font === 'mono')).toBe(true)
+    expect(fs.existsSync(first.atlasPath)).toBe(true)
+    expect(fs.existsSync(first.metaPath)).toBe(true)
 
     const second = await prepareCfOgAssets(
-      { fonts: { mono: monoFontPath }, cacheDir, codepoints: [0x20, 0x41, 0x42] },
+      {
+        fonts: { mono: monoFontPath },
+        cacheDir,
+        codepoints: [0x20, 0x41, 0x42],
+      },
       root,
-    );
-    expect(second.cacheHit).toBe(true);
-    expect(second.hash).toBe(first.hash);
+    )
+    expect(second.cacheHit).toBe(true)
+    expect(second.hash).toBe(first.hash)
 
-    const code = generateVirtualModuleSource(first);
-    expect(code).toContain('import wasm from "cf-og/wasm";');
-    expect(code).toContain("export { wasm, atlas };");
-    expect(code).toContain("export const renderer = {");
-    expect(code).toContain("createHtmlRenderer(");
-    expect(code).not.toContain("template");
-    expect(code).not.toContain("manifest");
-    expect(code).not.toContain("compiled");
-    expect(code).toContain("export class ImageResponse extends BaseImageResponse");
+    const code = generateVirtualModuleSource(first)
+    expect(code).toContain('import wasm from "cf-og/wasm";')
+    expect(code).toContain('export { wasm, atlas };')
+    expect(code).toContain('export const renderer = {')
+    expect(code).toContain('createHtmlRenderer(')
+    expect(code).not.toContain('template')
+    expect(code).not.toContain('manifest')
+    expect(code).not.toContain('compiled')
+    expect(code).toContain('export class ImageResponse extends BaseImageResponse')
 
     // Verify plugin load() emits valid virtual module source
-    const loaded = await plugin.load?.call({}, "\0virtual:cf-og");
-    expect(loaded).toContain('import wasm from "cf-og/wasm";');
-    expect(loaded).toContain("export const meta =");
+    const loaded = await plugin.load?.call({}, '\0virtual:cf-og')
+    expect(loaded).toContain('import wasm from "cf-og/wasm";')
+    expect(loaded).toContain('export const meta =')
 
     // Verify plugin load() rewrites non-.wasm specifiers when bundler resolves them to a .wasm file
     const loadedResolved = await plugin.load?.call(
       {
         resolve: async (src: string) =>
-          src === "cf-og/wasm" ? { id: "/abs/path/to/cf_og.wasm" } : null,
+          src === 'cf-og/wasm'
+            ? { id: '/abs/path/to/cf_og.wasm' }
+            : null,
       },
-      "\0virtual:cf-og",
-    );
-    expect(loadedResolved).toContain('import wasm from "/abs/path/to/cf_og.wasm";');
-  });
+      '\0virtual:cf-og',
+    )
+    expect(loadedResolved).toContain('import wasm from "/abs/path/to/cf_og.wasm";')
+  })
 
-  it("supports custom virtualModuleId and wasmModule", async () => {
-    const root = makeTmpDir();
-    const cacheDir = path.join(root, "cache");
+  it('supports custom virtualModuleId and wasmModule', async () => {
+    const root = makeTmpDir()
+    const cacheDir = path.join(root, 'cache')
 
     const plugin = cfOg({
-      virtualModuleId: "virtual:my-og",
-      wasmModule: "./custom/cf_og.wasm",
+      virtualModuleId: 'virtual:my-og',
+      wasmModule: './custom/cf_og.wasm',
       cacheDir,
       fonts: { mono: monoFontPath },
       codepoints: [0x20, 0x41, 0x42],
-    });
+    })
 
-    plugin.configResolved?.({ root });
-    expect(plugin.resolveId?.("virtual:cf-og")).toBeNull();
-    expect(plugin.resolveId?.("virtual:my-og")).toBe("\0virtual:my-og");
+    plugin.configResolved?.({ root })
+    expect(plugin.resolveId?.('virtual:cf-og')).toBeNull()
+    expect(plugin.resolveId?.('virtual:my-og')).toBe('\0virtual:my-og')
 
-    const code = await plugin.load?.call({}, "\0virtual:my-og");
-    expect(code).toContain('import wasm from "./custom/cf_og.wasm";');
-    expect(code).toContain("export { wasm, atlas };");
-    expect(code).toContain("export const renderer = {");
-    expect(code).toContain("createHtmlRenderer(");
-    expect(code).not.toContain("manifest");
-    expect(code).not.toContain("compiled");
-    expect(code).not.toContain("templateRenderer");
-    expect(code).toContain("export class ImageResponse extends BaseImageResponse");
-  });
+    const code = await plugin.load?.call({}, '\0virtual:my-og')
+    expect(code).toContain('import wasm from "./custom/cf_og.wasm";')
+    expect(code).toContain('export { wasm, atlas };')
+    expect(code).toContain('export const renderer = {')
+    expect(code).toContain('createHtmlRenderer(')
+    expect(code).not.toContain('manifest')
+    expect(code).not.toContain('compiled')
+    expect(code).not.toContain('templateRenderer')
+    expect(code).toContain('export class ImageResponse extends BaseImageResponse')
+  })
 
-  it("invalidates the virtual module on handleHotUpdate only for watched files", async () => {
-    const root = makeTmpDir();
-    const cacheDir = path.join(root, "cache");
-    const localFont = path.join(root, "mono.woff");
-    fs.copyFileSync(monoFontPath, localFont);
+  it('invalidates the virtual module on handleHotUpdate only for watched files', async () => {
+    const root = makeTmpDir()
+    const cacheDir = path.join(root, 'cache')
+    const localFont = path.join(root, 'mono.woff')
+    fs.copyFileSync(monoFontPath, localFont)
 
     const plugin = cfOg({
       fonts: { mono: localFont },
       codepoints: [0x20, 0x41],
       cacheDir,
-    });
-    plugin.configResolved?.({ root });
-    await plugin.buildStart?.();
+    })
+    plugin.configResolved?.({ root })
+    await plugin.buildStart?.()
 
-    const invalidated: unknown[] = [];
-    const fakeMod = { id: "\0virtual:cf-og" };
+    const invalidated: unknown[] = []
+    const fakeMod = { id: '\0virtual:cf-og' }
     const server = {
       moduleGraph: {
-        getModuleById: (id: string) => (id === "\0virtual:cf-og" ? fakeMod : undefined),
+        getModuleById: (id: string) => (id === '\0virtual:cf-og'
+          ? fakeMod
+          : undefined),
         invalidateModule: (mod: unknown) => {
-          invalidated.push(mod);
+          invalidated.push(mod)
         },
       },
-    };
+    }
 
     const ignored = await plugin.handleHotUpdate?.({
-      file: path.join(root, "unrelated.ts"),
+      file: path.join(root, 'unrelated.ts'),
       server: server as never,
-    });
-    expect(ignored).toBeUndefined();
-    expect(invalidated).toHaveLength(0);
+    })
+    expect(ignored).toBeUndefined()
+    expect(invalidated).toHaveLength(0)
 
     const updated = await plugin.handleHotUpdate?.({
       file: localFont,
       server: server as never,
-    });
-    expect(updated).toEqual([fakeMod]);
-    expect(invalidated).toEqual([fakeMod]);
-  });
+    })
+    expect(updated).toEqual([fakeMod])
+    expect(invalidated).toEqual([fakeMod])
+  })
 
-  it("pre-rasterizes background SVG (raw string & file path), caches it, passes template into createHtmlRenderer, and watches it for HMR", async () => {
-    const root = makeTmpDir();
-    const cacheDir = path.join(root, "cache");
-    const rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200"><rect width="400" height="200" fill="#0f172a"/></svg>`;
+  it('pre-rasterizes background SVG (raw string & file path), caches it, passes template into createHtmlRenderer, and watches it for HMR', async () => {
+    const root = makeTmpDir()
+    const cacheDir = path.join(root, 'cache')
+    const rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200"><rect width="400" height="200" fill="#0f172a"/></svg>`
 
     const first = await prepareCfOgAssets(
       {
@@ -199,13 +218,13 @@ describe("cf-og/vite", () => {
         cacheDir,
       },
       root,
-    );
-    expect(first.cacheHit).toBe(false);
-    expect(first.templatePath).toBeTruthy();
-    expect(fs.existsSync(first.templatePath!)).toBe(true);
-    expect(first.meta.width).toBe(400);
-    expect(first.meta.height).toBe(200);
-    expect(first.meta.templateDeflateBytes).toBeGreaterThan(0);
+    )
+    expect(first.cacheHit).toBe(false)
+    expect(first.templatePath).toBeTruthy()
+    expect(fs.existsSync(first.templatePath!)).toBe(true)
+    expect(first.meta.width).toBe(400)
+    expect(first.meta.height).toBe(200)
+    expect(first.meta.templateDeflateBytes).toBeGreaterThan(0)
 
     const second = await prepareCfOgAssets(
       {
@@ -217,20 +236,20 @@ describe("cf-og/vite", () => {
         cacheDir,
       },
       root,
-    );
-    expect(second.cacheHit).toBe(true);
-    expect(second.hash).toBe(first.hash);
+    )
+    expect(second.cacheHit).toBe(true)
+    expect(second.hash).toBe(first.hash)
 
-    const bgCode = generateVirtualModuleSource(first);
-    expect(bgCode).toContain("export { wasm, template, atlas };");
-    expect(bgCode).toMatch(/createHtmlRenderer\(\{[\s\S]*template,[\s\S]*\}\)/);
-    expect(bgCode).not.toContain("manifest");
-    expect(bgCode).not.toContain("compiled");
-    expect(bgCode).not.toContain("templateRenderer");
+    const bgCode = generateVirtualModuleSource(first)
+    expect(bgCode).toContain('export { wasm, template, atlas };')
+    expect(bgCode).toMatch(/createHtmlRenderer\(\{[\s\S]*template,[\s\S]*\}\)/)
+    expect(bgCode).not.toContain('manifest')
+    expect(bgCode).not.toContain('compiled')
+    expect(bgCode).not.toContain('templateRenderer')
 
     // Verify file-path background is added to watchFiles and triggers HMR invalidation
-    const bgFile = path.join(root, "bg.svg");
-    fs.writeFileSync(bgFile, rawSvg, "utf8");
+    const bgFile = path.join(root, 'bg.svg')
+    fs.writeFileSync(bgFile, rawSvg, 'utf8')
     const plugin = cfOg({
       fonts: { mono: monoFontPath },
       background: bgFile,
@@ -238,26 +257,28 @@ describe("cf-og/vite", () => {
       maxHeight: 200,
       codepoints: [0x20, 0x41],
       cacheDir,
-    });
-    plugin.configResolved?.({ root });
-    await plugin.buildStart?.();
+    })
+    plugin.configResolved?.({ root })
+    await plugin.buildStart?.()
 
-    const invalidated: unknown[] = [];
-    const fakeMod = { id: "\0virtual:cf-og" };
+    const invalidated: unknown[] = []
+    const fakeMod = { id: '\0virtual:cf-og' }
     const server = {
       moduleGraph: {
-        getModuleById: (id: string) => (id === "\0virtual:cf-og" ? fakeMod : undefined),
+        getModuleById: (id: string) => (id === '\0virtual:cf-og'
+          ? fakeMod
+          : undefined),
         invalidateModule: (mod: unknown) => {
-          invalidated.push(mod);
+          invalidated.push(mod)
         },
       },
-    };
+    }
 
     const updated = await plugin.handleHotUpdate?.({
       file: bgFile,
       server: server as never,
-    });
-    expect(updated).toEqual([fakeMod]);
-    expect(invalidated).toEqual([fakeMod]);
-  });
-});
+    })
+    expect(updated).toEqual([fakeMod])
+    expect(invalidated).toEqual([fakeMod])
+  })
+})

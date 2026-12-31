@@ -1,25 +1,53 @@
 {
   "name": "cf-og-monorepo",
-  "private": true,
   "type": "module",
+  "private": true,
+  "packageManager": "pnpm@12.31.0",
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "^26.15.1",
+      "onFail": "download"
+    }
+  },
   "scripts": {
     "build:wasm": "cd core && PATH=\"/usr/lib/llvm-19/bin:$PATH\" ~/.blood/bin/blood build cf_og --target wasm32-unknown-unknown --emit cdylib --release -o ../packages/cf-og/dist/cf_og.wasm",
     "build:ts": "pnpm --filter cf-og run build:ts",
     "build": "pnpm run build:ts && pnpm run build:wasm",
     "typecheck": "tsc --noEmit && pnpm --filter cf-og run typecheck",
+    "lint": "eslint --cache",
+    "lint:fix": "eslint --cache --fix",
+    "knip": "knip",
     "test": "vitest run",
     "test:watch": "vitest",
-    "ci": "pnpm run check && pnpm run build:ts && pnpm run typecheck && pnpm run build:wasm && pnpm run test",
+    "release": "bumpp -r",
+    "ci": "pnpm run check && pnpm run lint && pnpm run build:ts && pnpm run typecheck && pnpm run knip && pnpm run build:wasm && pnpm run test",
     "check": "cd core && ~/.blood/bin/blood check",
-    "bench": "bun bench/bench.mjs",
-    "bench:node": "node bench/bench.mjs",
+    "bench": "bun bench/bench.ts",
+    "bench:node": "node bench/bench.ts",
     "dev": "pnpm --filter @cf-og/playground run dev",
     "deploy": "pnpm --filter @cf-og/playground run deploy",
-    "cf-typegen": "pnpm --filter @cf-og/playground run cf-typegen"
+    "cf-typegen": "pnpm --filter @cf-og/playground run cf-typegen",
+    "prepare": "simple-git-hooks"
   },
   "devDependencies": {
-    "@types/node": "^26.6.12",
-    "typescript": "^7.1.2",
-    "vitest": "^5.1.2"
+    "@antfu/eslint-config": "catalog:cli",
+    "@types/node": "catalog:types",
+    "bumpp": "catalog:cli",
+    "eslint": "catalog:cli",
+    "knip": "catalog:cli",
+    "nano-staged": "catalog:cli",
+    "publint": "catalog:cli",
+    "simple-git-hooks": "catalog:cli",
+    "tsdown-stale-guard": "catalog:testing",
+    "tsnapi": "catalog:testing",
+    "typescript": "catalog:cli",
+    "vitest": "catalog:testing"
+  },
+  "simple-git-hooks": {
+    "pre-commit": "pnpm exec nano-staged && pnpm run typecheck && pnpm run knip"
+  },
+  "nano-staged": {
+    "*.{js,mjs,ts,tsx,json,jsonc,yaml,yml,md}": "eslint --fix --no-warn-ignored"
   }
 }

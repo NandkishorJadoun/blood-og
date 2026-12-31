@@ -24,9 +24,9 @@ Configure `cfOg()` (or `cfOg({ ... })`) alongside `cloudflare()` in `vite.config
 
 ```js
 // vite.config.ts
-import { cloudflare } from "@cloudflare/vite-plugin";
-import { cfOg } from "cf-og/vite";
-import { defineConfig } from "vite";
+import { cloudflare } from '@cloudflare/vite-plugin'
+import { cfOg } from 'cf-og/vite'
+import { defineConfig } from 'vite'
 
 export default defineConfig({
   plugins: [
@@ -34,21 +34,21 @@ export default defineConfig({
     // Passing `fonts` replaces it completely (zero default font overhead).
     cfOg({
       fonts: {
-        sans: "./fonts/inter-regular.woff",
-        mono: "./fonts/ibm-plex-mono.woff",
+        sans: './fonts/inter-regular.woff',
+        mono: './fonts/ibm-plex-mono.woff',
       },
       // Optional: pre-rasterize & pre-deflate a static SVG background into template.bin
       // (file path, raw SVG string, or UTF-8 bytes) for the dirty-band fast path.
-      background: "./og-bg.svg",
+      background: './og-bg.svg',
     }),
     cloudflare(),
   ],
-});
+})
 ```
 
 ```js
 // src/index.ts
-import { ImageResponse } from "virtual:cf-og";
+import { ImageResponse } from 'virtual:cf-og'
 
 export default {
   async fetch() {
@@ -57,9 +57,9 @@ export default {
          <h1 style="font-family:sans;font-size:44px;">Hello from Vite + cf-og</h1>
        </div>`,
       { width: 1200, height: 630 },
-    );
+    )
   },
-};
+}
 ```
 
 Add `/// <reference types="cf-og/vite/client" />` to your `env.d.ts` for `virtual:cf-og` TypeScript types. See [examples/vite](https://github.com/NandkishorJadoun/blood-og/tree/main/examples/vite) for a complete starter template and the [playground](https://github.com/NandkishorJadoun/blood-og/tree/main/playground) for a full Cloudflare Worker setup.

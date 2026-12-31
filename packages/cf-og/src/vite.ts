@@ -1,26 +1,27 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import type { FontSlotSpec, SpriteInput } from './build.js'
+import type { CompiledTemplateMeta } from './index.js'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
 import {
   buildBackgroundTemplate,
   buildFontAtlas,
-  type FontSlotSpec,
-  type SpriteInput,
-} from "./build.js";
-import type { CompiledTemplateMeta } from "./index.js";
 
-export type FontInput = string | Uint8Array | ArrayBuffer;
-export type BackgroundInput = string | Uint8Array | ArrayBuffer;
+} from './build.js'
 
-export const DEFAULT_VIRTUAL_MODULE_ID = "virtual:cf-og";
-export const DEFAULT_WASM_MODULE = "cf-og/wasm";
-export const DEFAULT_CACHE_DIR = ".cache/cf-og/vite";
-export const DEFAULT_FONT_SIZES = [16, 20, 24, 32, 44, 60] as const;
-export const DEFAULT_FONT_FAMILY = "serif";
+export type FontInput = string | Uint8Array | ArrayBuffer
+export type BackgroundInput = string | Uint8Array | ArrayBuffer
+
+export const DEFAULT_VIRTUAL_MODULE_ID = 'virtual:cf-og'
+export const DEFAULT_WASM_MODULE = 'cf-og/wasm'
+export const DEFAULT_CACHE_DIR = '.cache/cf-og/vite'
+export const DEFAULT_FONT_SIZES = [16, 20, 24, 32, 44, 60] as const
+export const DEFAULT_FONT_FAMILY = 'serif'
 export const DEFAULT_FONT_PATH = fileURLToPath(
-  new URL("../assets/bitter-latin-600-normal.woff", import.meta.url),
-);
+  new URL('../assets/bitter-latin-600-normal.woff', import.meta.url),
+)
 
 export interface CfOgPluginOptions {
   /**
@@ -28,57 +29,57 @@ export interface CfOgPluginOptions {
    * When omitted or empty, falls back to the bundled Bitter 600 Latin WOFF under `"serif"`.
    * When provided, the default font is not included.
    */
-  fonts?: Record<string, FontInput>;
+  fonts?: Record<string, FontInput>
   /**
    * Optional static SVG background (file path, raw SVG string, or UTF-8 SVG bytes)
    * pre-rasterized and pre-deflated into `template.bin` for the dirty-band fast path.
    */
-  background?: BackgroundInput;
+  background?: BackgroundInput
   /** Optional explicit font slots. Defaults to 16/20/24/32/44/60px per font family. */
-  fontSlots?: Record<string, FontSlotSpec>;
+  fontSlots?: Record<string, FontSlotSpec>
   /** Optional fallback font file paths or raw bytes (e.g. for ₹, accented Latin). */
-  fallbackFonts?: FontInput[];
+  fallbackFonts?: FontInput[]
   /** Optional pre-baked SVG or RGBA sprites for atlas.bin. */
-  sprites?: Record<string, SpriteInput>;
+  sprites?: Record<string, SpriteInput>
   /** Optional custom Unicode codepoints list. */
-  codepoints?: number[];
+  codepoints?: number[]
   /** Glyph alpha precision in atlas.bin (default: 8). */
-  alphaBits?: 4 | 8;
+  alphaBits?: 4 | 8
   /** Band height for dirty-band DEFLATE (default: 16). */
-  bandHeight?: number;
+  bandHeight?: number
   /** Max canvas width pre-allocated for the HtmlOgRenderer (default: 1200). */
-  maxWidth?: number;
+  maxWidth?: number
   /** Max canvas height pre-allocated for the HtmlOgRenderer (default: 630). */
-  maxHeight?: number;
+  maxHeight?: number
   /** Virtual module specifier exposed to app code (default: "virtual:cf-og"). */
-  virtualModuleId?: string;
+  virtualModuleId?: string
   /** Module specifier used to import the Blood Wasm binary (default: "cf-og/wasm"). */
-  wasmModule?: string;
+  wasmModule?: string
   /** Cache directory for content-hashed binary assets (default: ".cache/cf-og/vite"). */
-  cacheDir?: string;
+  cacheDir?: string
 }
 
 export interface PreparedCfOgAssets {
-  hash: string;
-  cacheDir: string;
-  cacheHit: boolean;
-  atlasPath: string;
-  metaPath: string;
-  templatePath?: string;
-  meta: Partial<CompiledTemplateMeta>;
-  maxWidth: number;
-  maxHeight: number;
-  watchFiles: string[];
+  hash: string
+  cacheDir: string
+  cacheHit: boolean
+  atlasPath: string
+  metaPath: string
+  templatePath?: string
+  meta: Partial<CompiledTemplateMeta>
+  maxWidth: number
+  maxHeight: number
+  watchFiles: string[]
 }
 
 export interface ViteHotUpdateContext {
-  file: string;
+  file: string
   server: {
     moduleGraph: {
-      getModuleById(id: string): unknown;
-      invalidateModule(mod: never): void;
-    };
-  };
+      getModuleById: (id: string) => unknown
+      invalidateModule: (mod: never) => void
+    }
+  }
 }
 
 /**
@@ -86,22 +87,24 @@ export interface ViteHotUpdateContext {
  * zero runtime or peer dependency on `vite`.
  */
 export interface VitePluginLike {
-  name: string;
-  configResolved?: (config: { root: string }) => void;
-  buildStart?: () => Promise<void> | void;
-  resolveId?: (id: string) => string | null | undefined;
+  name: string
+  configResolved?: (config: { root: string }) => void
+  buildStart?: () => Promise<void> | void
+  resolveId?: (id: string) => string | null | undefined
   load?: (
     this: { resolve?: (source: string) => Promise<{ id: string } | null> },
     id: string,
-  ) => Promise<string | null | undefined> | string | null | undefined;
-  handleHotUpdate?: (ctx: ViteHotUpdateContext) => Promise<unknown[] | void> | unknown[] | void;
+  ) => Promise<string | null | undefined> | string | null | undefined
+  handleHotUpdate?: (ctx: ViteHotUpdateContext) => Promise<unknown[] | void> | unknown[] | void
 }
 
-const textDecoder = new TextDecoder();
-const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder()
+const textEncoder = new TextEncoder()
 
 function toBytes(input: Uint8Array | ArrayBuffer): Uint8Array {
-  return input instanceof Uint8Array ? input : new Uint8Array(input);
+  return input instanceof Uint8Array
+    ? input
+    : new Uint8Array(input)
 }
 
 function resolveFontInput(
@@ -109,73 +112,81 @@ function resolveFontInput(
   rootDir: string,
   watchFiles: Set<string>,
 ): Uint8Array {
-  if (typeof input === "string") {
-    const abs = path.resolve(rootDir, input);
-    watchFiles.add(abs);
-    return new Uint8Array(fs.readFileSync(abs));
+  if (typeof input === 'string') {
+    const abs = path.resolve(rootDir, input)
+    watchFiles.add(abs)
+    return new Uint8Array(fs.readFileSync(abs))
   }
-  return toBytes(input);
+  return toBytes(input)
 }
 
 function resolveBackgroundInput(
   input: BackgroundInput,
   rootDir: string,
   watchFiles: Set<string>,
-): { svg: string; bytes: Uint8Array } {
-  if (typeof input === "string") {
-    if (input.trimStart().startsWith("<")) {
-      return { svg: input, bytes: textEncoder.encode(input) };
+): { svg: string, bytes: Uint8Array } {
+  if (typeof input === 'string') {
+    if (input.trimStart().startsWith('<')) {
+      return {
+        svg: input,
+        bytes: textEncoder.encode(input),
+      }
     }
-    const abs = path.resolve(rootDir, input);
-    watchFiles.add(abs);
-    const bytes = new Uint8Array(fs.readFileSync(abs));
-    return { svg: textDecoder.decode(bytes), bytes };
+    const abs = path.resolve(rootDir, input)
+    watchFiles.add(abs)
+    const bytes = new Uint8Array(fs.readFileSync(abs))
+    return {
+      svg: textDecoder.decode(bytes),
+      bytes,
+    }
   }
-  const bytes = toBytes(input);
-  return { svg: textDecoder.decode(bytes), bytes };
+  const bytes = toBytes(input)
+  return {
+    svg: textDecoder.decode(bytes),
+    bytes,
+  }
 }
 
 function updateHashValue(hash: crypto.Hash, value: unknown): void {
   if (value == null) {
-    hash.update(String(value));
-    return;
+    hash.update(String(value))
+    return
   }
   if (value instanceof Uint8Array) {
-    hash.update(value);
-    return;
+    hash.update(value)
+    return
   }
   if (value instanceof ArrayBuffer) {
-    hash.update(new Uint8Array(value));
-    return;
+    hash.update(new Uint8Array(value))
+    return
   }
   if (Array.isArray(value)) {
-    hash.update("[");
+    hash.update('[')
     for (const item of value) {
-      updateHashValue(hash, item);
-      hash.update(",");
+      updateHashValue(hash, item)
+      hash.update(',')
     }
-    hash.update("]");
-    return;
+    hash.update(']')
+    return
   }
-  if (typeof value === "object") {
+  if (typeof value === 'object') {
     const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
-      a.localeCompare(b),
-    );
-    hash.update("{");
+      a.localeCompare(b))
+    hash.update('{')
     for (const [k, v] of entries) {
-      hash.update(k);
-      hash.update(":");
-      updateHashValue(hash, v);
-      hash.update(";");
+      hash.update(k)
+      hash.update(':')
+      updateHashValue(hash, v)
+      hash.update(';')
     }
-    hash.update("}");
-    return;
+    hash.update('}')
+    return
   }
-  hash.update(String(value));
+  hash.update(String(value))
 }
 
 function buildDefaultFontSlots(fontNames: string[]): Record<string, FontSlotSpec> {
-  const slots: Record<string, FontSlotSpec> = {};
+  const slots: Record<string, FontSlotSpec> = {}
   for (const font of fontNames) {
     for (const size of DEFAULT_FONT_SIZES) {
       slots[`${font}_${size}`] = {
@@ -183,14 +194,14 @@ function buildDefaultFontSlots(fontNames: string[]): Record<string, FontSlotSpec
         size,
         weight: 400,
         lineHeight: Math.round(size * 1.25),
-      };
+      }
     }
   }
-  return slots;
+  return slots
 }
 
 function toPosixPath(p: string): string {
-  return p.replace(/\\/g, "/");
+  return p.replace(/\\/g, '/')
 }
 
 /**
@@ -202,33 +213,33 @@ export async function prepareCfOgAssets(
   options: CfOgPluginOptions = {},
   rootDir: string = process.cwd(),
 ): Promise<PreparedCfOgAssets> {
-  const cacheRoot = path.resolve(rootDir, options.cacheDir ?? DEFAULT_CACHE_DIR);
-  const watchFiles = new Set<string>();
-  const hash = crypto.createHash("sha256");
-  hash.update("cf-og-vite-v3:");
+  const cacheRoot = path.resolve(rootDir, options.cacheDir ?? DEFAULT_CACHE_DIR)
+  const watchFiles = new Set<string>()
+  const hash = crypto.createHash('sha256')
+  hash.update('cf-og-vite-v3:')
 
-  const resolvedFonts: Record<string, Uint8Array> = {};
+  const resolvedFonts: Record<string, Uint8Array> = {}
   if (options.fonts && Object.keys(options.fonts).length > 0) {
     for (const [name, input] of Object.entries(options.fonts)) {
-      resolvedFonts[name] = resolveFontInput(input, rootDir, watchFiles);
+      resolvedFonts[name] = resolveFontInput(input, rootDir, watchFiles)
     }
-  } else {
-    resolvedFonts[DEFAULT_FONT_FAMILY] = new Uint8Array(fs.readFileSync(DEFAULT_FONT_PATH));
   }
-  const resolvedFallbacks = (options.fallbackFonts ?? []).map((fb) =>
-    resolveFontInput(fb, rootDir, watchFiles),
-  );
+  else {
+    resolvedFonts[DEFAULT_FONT_FAMILY] = new Uint8Array(fs.readFileSync(DEFAULT_FONT_PATH))
+  }
+  const resolvedFallbacks = (options.fallbackFonts ?? []).map(fb =>
+    resolveFontInput(fb, rootDir, watchFiles))
   const resolvedBackground = options.background
     ? resolveBackgroundInput(options.background, rootDir, watchFiles)
-    : null;
-  const fontSlots =
-    options.fontSlots && Object.keys(options.fontSlots).length > 0
+    : null
+  const fontSlots
+    = options.fontSlots && Object.keys(options.fontSlots).length > 0
       ? options.fontSlots
-      : buildDefaultFontSlots(Object.keys(resolvedFonts));
-  const maxWidth = options.maxWidth ?? 1200;
-  const maxHeight = options.maxHeight ?? 630;
-  const alphaBits = options.alphaBits ?? 8;
-  const bandHeight = options.bandHeight ?? 16;
+      : buildDefaultFontSlots(Object.keys(resolvedFonts))
+  const maxWidth = options.maxWidth ?? 1200
+  const maxHeight = options.maxHeight ?? 630
+  const alphaBits = options.alphaBits ?? 8
+  const bandHeight = options.bandHeight ?? 16
 
   updateHashValue(hash, {
     fonts: resolvedFonts,
@@ -241,20 +252,22 @@ export async function prepareCfOgAssets(
     bandHeight,
     maxWidth,
     maxHeight,
-  });
+  })
 
-  const digest = hash.digest("hex").slice(0, 16);
-  const outDir = path.join(cacheRoot, digest);
-  const atlasPath = path.join(outDir, "atlas.bin");
-  const metaPath = path.join(outDir, "meta.json");
-  const templatePath = resolvedBackground ? path.join(outDir, "template.bin") : undefined;
+  const digest = hash.digest('hex').slice(0, 16)
+  const outDir = path.join(cacheRoot, digest)
+  const atlasPath = path.join(outDir, 'atlas.bin')
+  const metaPath = path.join(outDir, 'meta.json')
+  const templatePath = resolvedBackground
+    ? path.join(outDir, 'template.bin')
+    : undefined
 
   if (
-    fs.existsSync(atlasPath) &&
-    fs.existsSync(metaPath) &&
-    (!templatePath || fs.existsSync(templatePath))
+    fs.existsSync(atlasPath)
+    && fs.existsSync(metaPath)
+    && (!templatePath || fs.existsSync(templatePath))
   ) {
-    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as Partial<CompiledTemplateMeta>;
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as Partial<CompiledTemplateMeta>
     return {
       hash: digest,
       cacheDir: outDir,
@@ -266,7 +279,7 @@ export async function prepareCfOgAssets(
       maxWidth,
       maxHeight,
       watchFiles: [...watchFiles],
-    };
+    }
   }
 
   const { atlas, meta: atlasMeta } = await buildFontAtlas({
@@ -277,10 +290,10 @@ export async function prepareCfOgAssets(
     codepoints: options.codepoints,
     alphaBits,
     bandHeight,
-  });
+  })
 
-  let meta: Partial<CompiledTemplateMeta> = atlasMeta;
-  fs.mkdirSync(outDir, { recursive: true });
+  let meta: Partial<CompiledTemplateMeta> = atlasMeta
+  fs.mkdirSync(outDir, { recursive: true })
 
   if (resolvedBackground && templatePath) {
     const bg = await buildBackgroundTemplate({
@@ -290,8 +303,8 @@ export async function prepareCfOgAssets(
       bandHeight,
       fonts: resolvedFonts,
       fallbackFonts: resolvedFallbacks,
-    });
-    fs.writeFileSync(templatePath, bg.template);
+    })
+    fs.writeFileSync(templatePath, bg.template)
     meta = {
       ...atlasMeta,
       width: bg.width,
@@ -300,11 +313,11 @@ export async function prepareCfOgAssets(
       bandCount: bg.bandCount,
       filterMode: bg.filterMode,
       templateDeflateBytes: bg.templateDeflateBytes,
-    };
+    }
   }
 
-  fs.writeFileSync(atlasPath, atlas);
-  fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
+  fs.writeFileSync(atlasPath, atlas)
+  fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2))
 
   return {
     hash: digest,
@@ -317,7 +330,7 @@ export async function prepareCfOgAssets(
     maxWidth,
     maxHeight,
     watchFiles: [...watchFiles],
-  };
+  }
 }
 
 /**
@@ -328,12 +341,12 @@ export function generateVirtualModuleSource(
   assets: PreparedCfOgAssets,
   wasmModule: string = DEFAULT_WASM_MODULE,
 ): string {
-  const atlasImport = JSON.stringify(toPosixPath(assets.atlasPath));
-  const wasmImport = JSON.stringify(wasmModule);
-  const metaLiteral = JSON.stringify(assets.meta, null, 2);
+  const atlasImport = JSON.stringify(toPosixPath(assets.atlasPath))
+  const wasmImport = JSON.stringify(wasmModule)
+  const metaLiteral = JSON.stringify(assets.meta, null, 2)
 
   if (assets.templatePath) {
-    const templateImport = JSON.stringify(toPosixPath(assets.templatePath));
+    const templateImport = JSON.stringify(toPosixPath(assets.templatePath))
     return `import wasm from ${wasmImport};
 import template from ${templateImport};
 import atlas from ${atlasImport};
@@ -366,7 +379,7 @@ export class ImageResponse extends BaseImageResponse {
     super(html, { renderer: getHtmlRenderer(), ...options });
   }
 }
-`;
+`
   }
 
   return `import wasm from ${wasmImport};
@@ -399,7 +412,7 @@ export class ImageResponse extends BaseImageResponse {
     super(html, { renderer: getHtmlRenderer(), ...options });
   }
 }
-`;
+`
 }
 
 /**
@@ -408,71 +421,74 @@ export class ImageResponse extends BaseImageResponse {
  * exposes a pre-bound `virtual:cf-og` module.
  */
 export function cfOg(options: CfOgPluginOptions = {}): VitePluginLike {
-  const virtualId = options.virtualModuleId ?? DEFAULT_VIRTUAL_MODULE_ID;
-  const resolvedVirtualId = `\0${virtualId}`;
-  const wasmModule = options.wasmModule ?? DEFAULT_WASM_MODULE;
+  const virtualId = options.virtualModuleId ?? DEFAULT_VIRTUAL_MODULE_ID
+  const resolvedVirtualId = `\0${virtualId}`
+  const wasmModule = options.wasmModule ?? DEFAULT_WASM_MODULE
 
-  let rootDir = process.cwd();
-  let assets: PreparedCfOgAssets | null = null;
-  let pending: Promise<PreparedCfOgAssets> | null = null;
+  let rootDir = process.cwd()
+  let assets: PreparedCfOgAssets | null = null
+  let pending: Promise<PreparedCfOgAssets> | null = null
 
   const ensureAssets = async (forceRefresh = false): Promise<PreparedCfOgAssets> => {
     if (forceRefresh) {
-      pending = null;
-      assets = null;
+      pending = null
+      assets = null
     }
-    if (assets) return assets;
+    if (assets)
+      return assets
     if (!pending) {
       pending = prepareCfOgAssets(options, rootDir).then(
         (res) => {
-          assets = res;
-          return res;
+          assets = res
+          return res
         },
         (err) => {
-          pending = null;
-          throw err;
+          pending = null
+          throw err
         },
-      );
+      )
     }
-    return pending;
-  };
+    return pending
+  }
 
   return {
-    name: "cf-og",
+    name: 'cf-og',
     configResolved(config) {
-      rootDir = config.root;
+      rootDir = config.root
     },
     async buildStart() {
-      await ensureAssets();
+      await ensureAssets()
     },
     resolveId(id) {
-      if (id === virtualId) return resolvedVirtualId;
-      return null;
+      if (id === virtualId)
+        return resolvedVirtualId
+      return null
     },
     async load(id) {
-      if (id !== resolvedVirtualId) return null;
-      const prepared = await ensureAssets();
-      let effectiveWasmModule = wasmModule;
-      if (!effectiveWasmModule.endsWith(".wasm") && typeof this?.resolve === "function") {
-        const resolved = await this.resolve(wasmModule);
-        if (resolved?.id && resolved.id.endsWith(".wasm")) {
-          effectiveWasmModule = toPosixPath(resolved.id);
+      if (id !== resolvedVirtualId)
+        return null
+      const prepared = await ensureAssets()
+      let effectiveWasmModule = wasmModule
+      if (!effectiveWasmModule.endsWith('.wasm') && typeof this?.resolve === 'function') {
+        const resolved = await this.resolve(wasmModule)
+        if (resolved?.id && resolved.id.endsWith('.wasm')) {
+          effectiveWasmModule = toPosixPath(resolved.id)
         }
       }
-      return generateVirtualModuleSource(prepared, effectiveWasmModule);
+      return generateVirtualModuleSource(prepared, effectiveWasmModule)
     },
     async handleHotUpdate(ctx) {
-      const changed = path.resolve(ctx.file);
-      const current = assets;
+      const changed = path.resolve(ctx.file)
+      const current = assets
       if (!current || !current.watchFiles.includes(changed)) {
-        return;
+        return
       }
-      await ensureAssets(true);
-      const mod = ctx.server.moduleGraph.getModuleById(resolvedVirtualId);
+      await ensureAssets(true)
+      const mod = ctx.server.moduleGraph.getModuleById(resolvedVirtualId)
       if (mod) {
-        ctx.server.moduleGraph.invalidateModule(mod as never);
-        return [mod];
+        ctx.server.moduleGraph.invalidateModule(mod as never)
+        return [mod]
       }
     },
-  };
+  }
 }

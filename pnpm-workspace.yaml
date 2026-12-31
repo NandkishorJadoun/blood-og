@@ -1,7 +1,42 @@
+ignoreWorkspaceRootCheck: true
+catalogMode: prefer
+minimumReleaseAgeExcludePrune: true
+trustPolicy: no-downgrade
+
+update:
+  ignoreDeps:
+    - typescript@7
+
+shellEmulator: true
+
 packages:
   - packages/*
   - playground
 
 allowBuilds:
   esbuild: true
+  simple-git-hooks: true
   workerd: true
+
+catalog:
+  '@cloudflare/vite-plugin': ^2.2.3
+  cf: ^1.4.0
+
+catalogs:
+  cli:
+    '@antfu/eslint-config': ^11.0.0
+    bumpp: ^12.3.0
+    eslint: ^10.17.0
+    knip: ^6.59.0
+    nano-staged: ^1.0.2
+    publint: ^0.3.25
+    simple-git-hooks: ^2.14.0
+    tsdown: ^0.23.13
+    typescript: ^6.0.3
+    vite: ^8.4.6
+  testing:
+    tsdown-stale-guard: ^0.1.4
+    tsnapi: ^1.6.1
+    vitest: ^5.1.2
+  types:
+    '@types/node': ^26.6.12
