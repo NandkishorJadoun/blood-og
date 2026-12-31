@@ -6,4 +6,4 @@ Shows the zero-boilerplate Vite setup using `virtual:cf-og`:
 - `src/index.ts` — imports `{ ImageResponse } from "virtual:cf-og"` and renders dynamic HTML/CSS directly.
 - `env.d.ts` — TypeScript module declaration for `virtual:cf-og`.
 
-To also export `compiled` and `templateRenderer` for the pre-compiled `<6 ms` fast path, uncomment `config: "../html-template.config.mjs"` in `vite.config.ts`.
+To also export `compiled` and `templateRenderer` for the pre-compiled `<6 ms` fast path, pass a `config` path (e.g. `config: "./og.config.mjs"`) or inline `template` spec in `vite.config.ts`.

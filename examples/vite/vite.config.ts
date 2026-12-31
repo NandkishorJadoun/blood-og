@@ -9,7 +9,7 @@ export default {
         mono: "../../assets/fonts/ibm-plex-mono-latin-500-normal.woff",
       },
       // Uncomment to also export `compiled` & `templateRenderer` for the <6ms fast path:
-      // config: "../html-template.config.mjs",
+      // config: "./og.config.mjs",
     }),
   ],
 };

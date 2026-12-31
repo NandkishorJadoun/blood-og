@@ -115,12 +115,8 @@ When `fontSlots` is omitted, `cf-og/vite` generates slots at `16`, `20`, `24`, `
 If you have heavy static backgrounds (radial gradients, drop shadows, SVG logos, or `1200×630` diagonal gradients) and need to stay strictly under Cloudflare Workers Free's **10 ms CPU limit** (`3–6 ms` warm median CPU), pre-compile a template at build time:
 
 ```sh
-node packages/cf-og/bin/cf-og.mjs compile examples/html-template.config.mjs --out assets/out
+node packages/cf-og/bin/cf-og.mjs compile og.config.mjs --out assets/out
 ```
-
-See both examples:
-- [examples/html-template.config.mjs](./examples/html-template.config.mjs) — inline HTML + CSS + embedded `<svg>` chrome compiled via `templateHtml`.
-- [examples/indian-subreddits.config.mjs](./examples/indian-subreddits.config.mjs) — `templateHtml` + static SVG chrome + fallback fonts + sprites + avatar slot.
 
 ```js
 import wasm from "cf-og/wasm";
@@ -216,7 +212,6 @@ Sample 24-bit RGB PNGs (all verified for PNG signature, IHDR, chunk CRCs, full z
 ```sh
 pnpm run check             # Type-check Blood code
 pnpm run build:wasm        # Compile Blood -> dist/cf_og.wasm
-pnpm run compile:example   # Compile examples/indian-subreddits.config.mjs -> assets/out
 pnpm run bench             # Bun (JSC) verification & benchmark
 pnpm run bench:node        # Node (V8) verification & benchmark
 pnpm run dev               # Local Workers dev server
