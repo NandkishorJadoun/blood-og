@@ -40,6 +40,7 @@ export interface HtmlRenderResult {
   cold: boolean
   nodeCount: number
   irBytes: number
+  warnings?: string[]
 }
 
 export interface HtmlRendererConfig {
@@ -57,6 +58,7 @@ export interface HtmlRendererConfig {
   maxSlots?: number
   maxManifestBytes?: number
   maxPayloadBytes?: number
+  onWarning?: (message: string) => void
 }
 
 export interface HtmlRenderOptions {
@@ -66,6 +68,7 @@ export interface HtmlRenderOptions {
   debugColor?: string
   values?: Record<string, SlotValue>
   useTemplate?: boolean
+  onWarning?: (message: string) => void
 }
 
 export interface HtmlOgRenderer {
@@ -91,6 +94,7 @@ export interface HtmlImageResponseOptions {
   maxWidth?: number
   maxHeight?: number
   timingHeaders?: boolean
+  onWarning?: (message: string) => void
 }
 
 interface BloodOgWasmExports {
@@ -205,6 +209,21 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
   e.og_init_crc_table(crcPtr, CRC_TABLE_U32)
 
   let coldFlag = true
+  const emittedWarnings = new Set<string>()
+  const handleWarning = (msg: string, callHandler?: (message: string) => void): void => {
+    if (callHandler) {
+      callHandler(msg)
+      return
+    }
+    if (config.onWarning) {
+      config.onWarning(msg)
+      return
+    }
+    if (!emittedWarnings.has(msg)) {
+      emittedWarnings.add(msg)
+      console.warn(msg)
+    }
+  }
 
   return {
     memoryBytes(): number {
@@ -238,6 +257,7 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
         solidBg: !useTemplate,
         debug: Boolean(renderOpts.debug),
         values: renderOpts.values ?? {},
+        onWarning: msg => handleWarning(msg, renderOpts.onWarning),
       })
 
       if (compiled.nodeCount > maxNodes) {
@@ -298,6 +318,7 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
         cold: wasCold,
         nodeCount: compiled.nodeCount,
         irBytes: compiled.manifest.length,
+        warnings: compiled.warnings,
       }
     },
   }
@@ -344,6 +365,7 @@ export class ImageResponse extends Response {
       debugColor: options.debugColor,
       values: options.values,
       useTemplate: options.useTemplate,
+      onWarning: options.onWarning,
     })
 
     const headers = new Headers(options.headers)

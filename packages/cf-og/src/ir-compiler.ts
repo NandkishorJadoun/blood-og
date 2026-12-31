@@ -75,6 +75,16 @@ export interface StyleSpec {
   paddingRight?: number | string
   paddingBottom?: number | string
   paddingLeft?: number | string
+  margin?: number | string
+  marginX?: number | string
+  marginHorizontal?: number | string
+  marginY?: number | string
+  marginVertical?: number | string
+  marginTop?: number | string
+  marginRight?: number | string
+  marginBottom?: number | string
+  marginLeft?: number | string
+  boxSizing?: 'border-box' | 'content-box'
   alignItems?: 'start' | 'flex-start' | 'center' | 'end' | 'flex-end' | 'stretch'
   justifyContent?: 'start' | 'flex-start' | 'center' | 'end' | 'flex-end' | 'space-between'
   flexGrow?: number
@@ -177,6 +187,7 @@ export interface CompileTreeOptions {
   fontCatalog?: AtlasFontInfo[] | null
   solidBg?: boolean
   inlineValues?: Record<string, SlotValue> | null
+  onWarning?: (message: string) => void
 }
 
 export interface CompileTreeResult {
@@ -186,6 +197,7 @@ export interface CompileTreeResult {
   slotKinds: SlotKind[]
   nodeIndexByName: Record<string, number>
   nodeCount: number
+  warnings: string[]
 }
 
 export interface CompileHtmlRuntimeOptions {
@@ -197,6 +209,7 @@ export interface CompileHtmlRuntimeOptions {
   solidBg?: boolean
   debug?: boolean
   values?: Record<string, SlotValue>
+  onWarning?: (message: string) => void
 }
 
 export interface CompileHtmlRuntimeResult {
@@ -206,6 +219,7 @@ export interface CompileHtmlRuntimeResult {
   slotCount: number
   width: number
   height: number
+  warnings: string[]
 }
 
 export interface PxContext {
@@ -218,17 +232,155 @@ export interface PxContext {
 // Color, Gradient & CSS Value Parsers
 // ---------------------------------------------------------------------------
 
-const NAMED_COLORS: Record<string, [number, number, number, number]> = {
-  transparent: [0, 0, 0, 0],
-  black: [0, 0, 0, 255],
-  white: [255, 255, 255, 255],
-  red: [239, 68, 68, 255],
-  blue: [59, 130, 246, 255],
-  green: [34, 197, 94, 255],
-  gray: [107, 114, 128, 255],
-  grey: [107, 114, 128, 255],
-  orange: [249, 115, 22, 255],
-  slate: [100, 116, 139, 255],
+const NAMED_COLORS: Record<string, number> = {
+  aliceblue: 0xF0F8FF,
+  antiquewhite: 0xFAEBD7,
+  aqua: 0x00FFFF,
+  aquamarine: 0x7FFFD4,
+  azure: 0xF0FFFF,
+  beige: 0xF5F5DC,
+  bisque: 0xFFE4C4,
+  black: 0x000000,
+  blanchedalmond: 0xFFEBCD,
+  blue: 0x0000FF,
+  blueviolet: 0x8A2BE2,
+  brown: 0xA52A2A,
+  burlywood: 0xDEB887,
+  cadetblue: 0x5F9EA0,
+  chartreuse: 0x7FFF00,
+  chocolate: 0xD2691E,
+  coral: 0xFF7F50,
+  cornflowerblue: 0x6495ED,
+  cornsilk: 0xFFF8DC,
+  crimson: 0xDC143C,
+  cyan: 0x00FFFF,
+  darkblue: 0x00008B,
+  darkcyan: 0x008B8B,
+  darkgoldenrod: 0xB8860B,
+  darkgray: 0xA9A9A9,
+  darkgreen: 0x006400,
+  darkgrey: 0xA9A9A9,
+  darkkhaki: 0xBDB76B,
+  darkmagenta: 0x8B008B,
+  darkolivegreen: 0x556B2F,
+  darkorange: 0xFF8C00,
+  darkorchid: 0x9932CC,
+  darkred: 0x8B0000,
+  darksalmon: 0xE9967A,
+  darkseagreen: 0x8FBC8F,
+  darkslateblue: 0x483D8B,
+  darkslategray: 0x2F4F4F,
+  darkslategrey: 0x2F4F4F,
+  darkturquoise: 0x00CED1,
+  darkviolet: 0x9400D3,
+  deeppink: 0xFF1493,
+  deepskyblue: 0x00BFFF,
+  dimgray: 0x696969,
+  dimgrey: 0x696969,
+  dodgerblue: 0x1E90FF,
+  firebrick: 0xB22222,
+  floralwhite: 0xFFFAF0,
+  forestgreen: 0x228B22,
+  fuchsia: 0xFF00FF,
+  gainsboro: 0xDCDCDC,
+  ghostwhite: 0xF8F8FF,
+  gold: 0xFFD700,
+  goldenrod: 0xDAA520,
+  gray: 0x808080,
+  green: 0x008000,
+  greenyellow: 0xADFF2F,
+  grey: 0x808080,
+  honeydew: 0xF0FFF0,
+  hotpink: 0xFF69B4,
+  indianred: 0xCD5C5C,
+  indigo: 0x4B0082,
+  ivory: 0xFFFFF0,
+  khaki: 0xF0E68C,
+  lavender: 0xE6E6FA,
+  lavenderblush: 0xFFF0F5,
+  lawngreen: 0x7CFC00,
+  lemonchiffon: 0xFFFACD,
+  lightblue: 0xADD8E6,
+  lightcoral: 0xF08080,
+  lightcyan: 0xE0FFFF,
+  lightgoldenrodyellow: 0xFAFAD2,
+  lightgray: 0xD3D3D3,
+  lightgreen: 0x90EE90,
+  lightgrey: 0xD3D3D3,
+  lightpink: 0xFFB6C1,
+  lightsalmon: 0xFFA07A,
+  lightseagreen: 0x20B2AA,
+  lightskyblue: 0x87CEFA,
+  lightslategray: 0x778899,
+  lightslategrey: 0x778899,
+  lightsteelblue: 0xB0C4DE,
+  lightyellow: 0xFFFFE0,
+  lime: 0x00FF00,
+  limegreen: 0x32CD32,
+  linen: 0xFAF0E6,
+  magenta: 0xFF00FF,
+  maroon: 0x800000,
+  mediumaquamarine: 0x66CDAA,
+  mediumblue: 0x0000CD,
+  mediumorchid: 0xBA55D3,
+  mediumpurple: 0x9370DB,
+  mediumseagreen: 0x3CB371,
+  mediumslateblue: 0x7B68EE,
+  mediumspringgreen: 0x00FA9A,
+  mediumturquoise: 0x48D1CC,
+  mediumvioletred: 0xC71585,
+  midnightblue: 0x191970,
+  mintcream: 0xF5FFFA,
+  mistyrose: 0xFFE4E1,
+  moccasin: 0xFFE4B5,
+  navajowhite: 0xFFDEAD,
+  navy: 0x000080,
+  oldlace: 0xFDF5E6,
+  olive: 0x808000,
+  olivedrab: 0x6B8E23,
+  orange: 0xFFA500,
+  orangered: 0xFF4500,
+  orchid: 0xDA70D6,
+  palegoldenrod: 0xEEE8AA,
+  palegreen: 0x98FB98,
+  paleturquoise: 0xAFEEEE,
+  palevioletred: 0xDB7093,
+  papayawhip: 0xFFEFD5,
+  peachpuff: 0xFFDAB9,
+  peru: 0xCD853F,
+  pink: 0xFFC0CB,
+  plum: 0xDDA0DD,
+  powderblue: 0xB0E0E6,
+  purple: 0x800080,
+  rebeccapurple: 0x663399,
+  red: 0xFF0000,
+  rosybrown: 0xBC8F8F,
+  royalblue: 0x4169E1,
+  saddlebrown: 0x8B4513,
+  salmon: 0xFA8072,
+  sandybrown: 0xF4A460,
+  seagreen: 0x2E8B57,
+  seashell: 0xFFF5EE,
+  sienna: 0xA0522D,
+  silver: 0xC0C0C0,
+  skyblue: 0x87CEEB,
+  slateblue: 0x6A5ACD,
+  slategray: 0x708090,
+  slategrey: 0x708090,
+  snow: 0xFFFAFA,
+  springgreen: 0x00FF7F,
+  steelblue: 0x4682B4,
+  tan: 0xD2B48C,
+  teal: 0x008080,
+  thistle: 0xD8BFD8,
+  tomato: 0xFF6347,
+  turquoise: 0x40E0D0,
+  violet: 0xEE82EE,
+  wheat: 0xF5DEB3,
+  white: 0xFFFFFF,
+  whitesmoke: 0xF5F5F5,
+  yellow: 0xFFFF00,
+  yellowgreen: 0x9ACD32,
 }
 
 function packRgba(r: number, g: number, b: number, a: number): number {
@@ -253,11 +405,11 @@ export function parseColorRgba(input: string | number | number[] | null | undefi
       : Math.round(a * 255))
   }
   const s = String(input).trim().toLowerCase()
-  if (!s || s === 'none')
+  if (!s || s === 'none' || s === 'transparent')
     return 0
   const named = NAMED_COLORS[s]
-  if (named) {
-    return packRgba(named[0], named[1], named[2], named[3])
+  if (named !== undefined) {
+    return packRgba((named >>> 16) & 0xFF, (named >>> 8) & 0xFF, named & 0xFF, 255)
   }
   if (s.startsWith('#')) {
     const h = s.slice(1)
@@ -410,23 +562,36 @@ export function parsePx(val: unknown, fallback = 0, ctx: PxContext | null = null
     : fallback
 }
 
-export interface Padding {
+interface BoxSides {
   top: number
   right: number
   bottom: number
   left: number
 }
 
-export function parsePadding(style: StyleSpec = {}, ctx: PxContext | null = null): Padding {
+export type Padding = BoxSides
+export type Margin = BoxSides
+
+function parseBoxSides(
+  shorthand: number | string | undefined,
+  x: number | string | undefined,
+  y: number | string | undefined,
+  t: number | string | undefined,
+  r: number | string | undefined,
+  b: number | string | undefined,
+  l: number | string | undefined,
+  ctx: PxContext | null = null,
+  clampMin = 0,
+): BoxSides {
   let top = 0
   let right = 0
   let bottom = 0
   let left = 0
-  if (style.padding != null) {
+  if (shorthand != null) {
     const parts
-      = typeof style.padding === 'number'
-        ? [style.padding]
-        : String(style.padding).trim().split(/\s+/).map(p => parsePx(p, 0, ctx))
+      = typeof shorthand === 'number'
+        ? [shorthand]
+        : String(shorthand).trim().split(/\s+/).map(p => parsePx(p, 0, ctx))
     if (parts.length === 1) {
       top = right = bottom = left = parts[0]!
     }
@@ -446,48 +611,148 @@ export function parsePadding(style: StyleSpec = {}, ctx: PxContext | null = null
       left = parts[3]!
     }
   }
-  if (style.paddingX != null || style.paddingHorizontal != null) {
-    const px = parsePx(style.paddingX ?? style.paddingHorizontal, 0, ctx)
+  if (x != null) {
+    const px = parsePx(x, 0, ctx)
     left = right = px
   }
-  if (style.paddingY != null || style.paddingVertical != null) {
-    const py = parsePx(style.paddingY ?? style.paddingVertical, 0, ctx)
+  if (y != null) {
+    const py = parsePx(y, 0, ctx)
     top = bottom = py
   }
-  if (style.paddingTop != null)
-    top = parsePx(style.paddingTop, top, ctx)
-  if (style.paddingRight != null)
-    right = parsePx(style.paddingRight, right, ctx)
-  if (style.paddingBottom != null)
-    bottom = parsePx(style.paddingBottom, bottom, ctx)
-  if (style.paddingLeft != null)
-    left = parsePx(style.paddingLeft, left, ctx)
+  if (t != null)
+    top = parsePx(t, top, ctx)
+  if (r != null)
+    right = parsePx(r, right, ctx)
+  if (b != null)
+    bottom = parsePx(b, bottom, ctx)
+  if (l != null)
+    left = parsePx(l, left, ctx)
+  const clamp = (v: number): number => Math.max(clampMin, Math.min(255, Math.round(v)))
   return {
-    top: Math.max(0, Math.min(255, Math.round(top))),
-    right: Math.max(0, Math.min(255, Math.round(right))),
-    bottom: Math.max(0, Math.min(255, Math.round(bottom))),
-    left: Math.max(0, Math.min(255, Math.round(left))),
+    top: clamp(top),
+    right: clamp(right),
+    bottom: clamp(bottom),
+    left: clamp(left),
   }
 }
 
-export function parseBorder(style: StyleSpec = {}): { width: number, rgba: number } {
+export function parsePadding(style: StyleSpec = {}, ctx: PxContext | null = null): Padding {
+  return parseBoxSides(
+    style.padding,
+    style.paddingX ?? style.paddingHorizontal,
+    style.paddingY ?? style.paddingVertical,
+    style.paddingTop,
+    style.paddingRight,
+    style.paddingBottom,
+    style.paddingLeft,
+    ctx,
+    0,
+  )
+}
+
+export function parseMargin(style: StyleSpec = {}, ctx: PxContext | null = null): Margin {
+  return parseBoxSides(
+    style.margin,
+    style.marginX ?? style.marginHorizontal,
+    style.marginY ?? style.marginVertical,
+    style.marginTop,
+    style.marginRight,
+    style.marginBottom,
+    style.marginLeft,
+    ctx,
+    0,
+  )
+}
+
+export function parseLineHeight(val: unknown, fontSize: number, fallbackRatio = 1.25): number {
+  const fallback = Math.round(fontSize * fallbackRatio)
+  if (val == null)
+    return fallback
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val) || val < 0)
+      return fallback
+    return val <= 3
+      ? Math.round(fontSize * val)
+      : Math.round(val)
+  }
+  const s = String(val).trim().toLowerCase()
+  if (!s || s === 'normal' || s === 'inherit' || s === 'initial' || s === 'unset')
+    return fallback
+  if (s.endsWith('%')) {
+    const n = Number.parseFloat(s.slice(0, -1))
+    return Number.isFinite(n) && n >= 0
+      ? Math.round(fontSize * (n / 100))
+      : fallback
+  }
+  if (s.endsWith('em') || s.endsWith('rem')) {
+    const n = Number.parseFloat(s)
+    return Number.isFinite(n) && n >= 0
+      ? Math.round(fontSize * n)
+      : fallback
+  }
+  if (s.endsWith('px')) {
+    const n = Number.parseFloat(s.slice(0, -2))
+    return Number.isFinite(n) && n >= 0
+      ? Math.round(n)
+      : fallback
+  }
+  if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(s)) {
+    const n = Number.parseFloat(s)
+    return Number.isFinite(n) && n >= 0
+      ? Math.round(fontSize * n)
+      : fallback
+  }
+  return fallback
+}
+
+const BORDER_STYLES = new Set([
+  'none',
+  'hidden',
+  'dotted',
+  'dashed',
+  'solid',
+  'double',
+  'groove',
+  'ridge',
+  'inset',
+  'outset',
+])
+
+export function parseBorder(style: StyleSpec = {}, currentColor?: string): { width: number, rgba: number } {
   let width = 0
   let color: string | null = style.borderColor ?? null
   if (style.border != null) {
     const s = String(style.border).trim()
-    const wm = s.match(/([0-9.]+)px/)
+    const wm = s.match(/([0-9.]+)px/i)
     if (wm)
       width = Number.parseFloat(wm[1]!)
-    const cm = s.match(/(#[0-9a-f]{3,8}|rgba?\([^)]+\)|white|black|red|blue|green|gray|grey|orange|slate)/i)
-    if (cm && !color)
-      color = cm[1]!
+    if (!color) {
+      const fnMatch = s.match(/rgba?\([^)]+\)|#[0-9a-f]{3,8}/i)
+      if (fnMatch) {
+        color = fnMatch[0]
+      }
+      else {
+        for (const tok of s.split(/\s+/)) {
+          const low = tok.toLowerCase()
+          if (BORDER_STYLES.has(low) || /^-?[0-9.]+(?:px|em|rem|%)?$/.test(low))
+            continue
+          if (low === 'currentcolor' || low === 'transparent' || low in NAMED_COLORS) {
+            color = tok
+            break
+          }
+        }
+      }
+    }
   }
   if (style.borderWidth != null)
     width = parsePx(style.borderWidth, width)
+  const resolvedColor = color && color.trim().toLowerCase() === 'currentcolor'
+    ? (currentColor ?? null)
+    : color
   return {
     width: Math.max(0, Math.min(255, Math.round(width))),
-    rgba: color
-      ? parseColorRgba(color)
+    rgba: resolvedColor
+      ? parseColorRgba(resolvedColor)
       : 0,
   }
 }
@@ -667,63 +932,10 @@ export function parseTemplateHtml(html: string): { tree: ElementNode, staticSvgs
     for (let m = attrRe.exec(attrStr); m !== null; m = attrRe.exec(attrStr)) {
       const k = m[1]!
       const v: string | boolean = m[2] ?? m[3] ?? m[4] ?? true
-      if (k === 'style' && typeof v === 'string') {
-        props.style = parseInlineStyle(v)
-      }
-      else if (k === 'data-slot' && typeof v === 'string') {
-        props.slot = v
-      }
-      else if ((k === 'data-name' || k === 'name') && typeof v === 'string') {
-        props.name = v
-      }
-      else if (k === 'data-kind' && typeof v === 'string') {
-        props.kind = v
-      }
-      else if (k === 'data-sprite' && typeof v === 'string') {
-        props.sprite = v
-      }
-      else if (k === 'data-items' && typeof v === 'string') {
-        props.items = v.split(',').map(s => s.trim()).filter(Boolean)
-      }
-      else if (k === 'data-static') {
-        props.static = true
-      }
-      else if (k === 'data-max-lines') {
-        props.maxLines = Number(v)
-      }
-      else if (k === 'data-size-steps' && typeof v === 'string') {
-        props.sizeSteps = v.split(',').map(s => Number(s.trim())).filter(Number.isFinite)
-      }
-      else if (k === 'data-hide-if-empty') {
-        props.hideIfEmpty = v !== 'false' && v !== '0'
-      }
-      else if (k === 'data-ellipsis') {
-        props.ellipsis = v !== 'false' && v !== '0'
-      }
-      else if (k === 'data-pill-style' && typeof v === 'string') {
-        props.pillStyle = parseInlineStyle(v)
-      }
-      else if (k === 'data-baseline-offset') {
-        props.baselineOffset = Number(v)
-      }
-      else if (k === 'data-uppercase') {
-        props.uppercase = v !== 'false' && v !== '0'
-      }
-      else {
-        props[k] = v
-      }
+      applyDataProp(props, k, v)
     }
 
-    const nodeType
-      = props.kind === 'pill-list' || tag === 'pill-list'
-        ? 'pill-list'
-        : tag === 'img' || tag === 'image'
-          ? 'image'
-          : tag === 'slot'
-            ? props.kind ?? 'text'
-            : tag === 'span' || tag === 'p' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'text'
-              ? 'text'
-              : 'box'
+    const nodeType = mapTagToNodeType(tag, props)
 
     const node: ElementNode = { type: nodeType, props, children: [] }
     stack[stack.length - 1]!.children.push(node)
@@ -733,23 +945,7 @@ export function parseTemplateHtml(html: string): { tree: ElementNode, staticSvgs
     i = gt + 1
   }
 
-  // Promote <div> elements that contain ONLY text strings (no child elements) to "text" nodes
-  const normalize = (node: ElementNode | string): ElementNode | string => {
-    if (!node || typeof node !== 'object')
-      return node
-    node.children = node.children.map(normalize)
-    if (
-      node.type === 'box'
-      && !node.props.slot
-      && node.children.length > 0
-      && node.children.every(c => typeof c === 'string')
-    ) {
-      node.type = 'text'
-    }
-    return node
-  }
-
-  for (const ch of root.children) normalize(ch)
+  for (const ch of root.children) promoteTextBoxes(ch)
 
   const first = root.children[0]
   return {
@@ -761,45 +957,187 @@ export function parseTemplateHtml(html: string): { tree: ElementNode, staticSvgs
   }
 }
 
-// ---------------------------------------------------------------------------
-// Pre-baked Font Slot Matcher (for runtime dynamic HTML mode)
-// ---------------------------------------------------------------------------
+function mapTagToNodeType(tag: string, props: ElementProps): string {
+  return tag === 'img' || tag === 'image'
+    ? 'image'
+    : tag === 'slot'
+      ? props.kind ?? 'text'
+      : tag === 'span' || tag === 'p' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'text'
+        ? 'text'
+        : 'box'
+}
 
-function matchPrebakedFont(
+function applyDataProp(props: ElementProps, k: string, v: unknown): void {
+  if (k === 'style' && typeof v === 'string') {
+    props.style = parseInlineStyle(v)
+  }
+  else {
+    props[k] = v
+  }
+}
+
+// Promote <div> elements that contain ONLY text strings (no child elements) to "text" nodes
+function promoteTextBoxes(node: ElementNode | string): ElementNode | string {
+  if (!node || typeof node !== 'object')
+    return node
+  node.children = node.children.map(promoteTextBoxes)
+  if (
+    node.type === 'box'
+    && !node.props.slot
+    && node.children.length > 0
+    && node.children.every(c => typeof c === 'string')
+  ) {
+    node.type = 'text'
+  }
+  return node
+}
+
+const GENERIC_FONT_FAMILIES = new Set([
+  'sans-serif',
+  'serif',
+  'monospace',
+  'system-ui',
+  'ui-sans-serif',
+  'ui-serif',
+  'ui-monospace',
+  'ui-rounded',
+  'cursive',
+  'fantasy',
+])
+
+export function parseFontFamilyList(val: unknown): string[] {
+  if (val == null)
+    return []
+  const s = String(val).trim()
+  if (!s)
+    return []
+  const out: string[] = []
+  let quote: string | null = null
+  let start = 0
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!
+    if (quote) {
+      if (ch === quote)
+        quote = null
+    }
+    else if (ch === '\'' || ch === '"') {
+      quote = ch
+    }
+    else if (ch === ',') {
+      const part = s.slice(start, i).trim().replace(/^['"]|['"]$/g, '').trim()
+      if (part)
+        out.push(part)
+      start = i + 1
+    }
+  }
+  const tail = s.slice(start).trim().replace(/^['"]|['"]$/g, '').trim()
+  if (tail)
+    out.push(tail)
+  return out
+}
+
+function matchesGenericFamily(fontName: string, generic: string): boolean {
+  const f = fontName.toLowerCase()
+  if (generic === 'monospace' || generic === 'ui-monospace')
+    return /mono|code|courier|consolas|jetbrains/.test(f)
+  if (generic === 'serif' || generic === 'ui-serif')
+    return !f.includes('sans') && /serif|newsreader|bitter|georgia|merriweather|playfair|lora|garamond|times|charter|cambria/.test(f)
+  if (generic === 'sans-serif' || generic === 'system-ui' || generic === 'ui-sans-serif' || generic === 'ui-rounded')
+    return !/mono|code|courier|consolas/.test(f) && (/sans|inter|jakarta|roboto|geist|helvetica|arial|open|noto|lato/.test(f) || !/serif|newsreader|bitter|georgia|merriweather|playfair|lora|garamond|times/.test(f))
+  return false
+}
+
+function pickBestFontSlot(
   fontCatalog: AtlasFontInfo[],
-  requestedFamily: string | undefined,
-  requestedSize: number | undefined,
-  requestedWeight: number | undefined,
+  indices: number[],
+  reqSize: number,
+  reqWeight: number,
 ): number {
-  if (fontCatalog.length === 0)
-    return 0
-  const fam = requestedFamily
-    ? String(requestedFamily).trim().replace(/^['"]|['"]$/g, '').toLowerCase()
-    : ''
-  const reqSize = requestedSize !== undefined && Number.isFinite(requestedSize) && requestedSize > 0
-    ? requestedSize
-    : 20
-  const reqWeight = requestedWeight !== undefined && Number.isFinite(requestedWeight)
-    ? requestedWeight
-    : 400
-
-  let bestIdx = 0
+  let bestIdx = indices[0] ?? 0
   let bestScore = Infinity
-  for (let i = 0; i < fontCatalog.length; i++) {
+  for (const i of indices) {
     const f = fontCatalog[i]!
-    const fName = String(f.font ?? '').toLowerCase()
-    const famPenalty = fam && fName && !fName.includes(fam) && !fam.includes(fName)
-      ? 1000
-      : 0
     const sizePenalty = Math.abs((f.size ?? 20) - reqSize) * 10
     const weightPenalty = Math.abs((f.weight ?? 400) - reqWeight) * 0.05
-    const score = famPenalty + sizePenalty + weightPenalty
+    const score = sizePenalty + weightPenalty
     if (score < bestScore) {
       bestScore = score
       bestIdx = i
     }
   }
   return bestIdx
+}
+
+interface FontMatchResult {
+  index: number
+  matchedFamily: boolean
+  matchedCandidate: string | null
+  requestedSize: number
+}
+
+function matchPrebakedFont(
+  fontCatalog: AtlasFontInfo[],
+  requestedFamily: string | undefined,
+  requestedSize: number | undefined,
+  requestedWeight: number | undefined,
+): FontMatchResult {
+  const reqSize = requestedSize !== undefined && Number.isFinite(requestedSize) && requestedSize > 0
+    ? requestedSize
+    : 20
+  const reqWeight = requestedWeight !== undefined && Number.isFinite(requestedWeight)
+    ? requestedWeight
+    : 400
+  if (fontCatalog.length === 0) {
+    return {
+      index: 0,
+      matchedFamily: false,
+      matchedCandidate: null,
+      requestedSize: reqSize,
+    }
+  }
+
+  const candidates = parseFontFamilyList(requestedFamily)
+  for (const rawCand of candidates) {
+    const cand = rawCand.toLowerCase()
+    if (GENERIC_FONT_FAMILIES.has(cand)) {
+      const genericMatches: number[] = []
+      for (let i = 0; i < fontCatalog.length; i++) {
+        if (matchesGenericFamily(String(fontCatalog[i]!.font ?? ''), cand))
+          genericMatches.push(i)
+      }
+      if (genericMatches.length > 0) {
+        return {
+          index: pickBestFontSlot(fontCatalog, genericMatches, reqSize, reqWeight),
+          matchedFamily: true,
+          matchedCandidate: rawCand,
+          requestedSize: reqSize,
+        }
+      }
+      continue
+    }
+    const exactMatches: number[] = []
+    for (let i = 0; i < fontCatalog.length; i++) {
+      const fName = String(fontCatalog[i]!.font ?? '').toLowerCase()
+      if (fName && (fName === cand || fName.includes(cand) || cand.includes(fName)))
+        exactMatches.push(i)
+    }
+    if (exactMatches.length > 0) {
+      return {
+        index: pickBestFontSlot(fontCatalog, exactMatches, reqSize, reqWeight),
+        matchedFamily: true,
+        matchedCandidate: rawCand,
+        requestedSize: reqSize,
+      }
+    }
+  }
+
+  const allIndices = fontCatalog.map((_, i) => i)
+  return {
+    index: pickBestFontSlot(fontCatalog, allIndices, reqSize, reqWeight),
+    matchedFamily: candidates.length === 0,
+    matchedCandidate: null,
+    requestedSize: reqSize,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -882,6 +1220,7 @@ export function compileTreeToIR({
   fontCatalog = null,
   solidBg = false,
   inlineValues = null,
+  onWarning,
 }: CompileTreeOptions): CompileTreeResult {
   const isRuntime = Array.isArray(fontCatalog) && fontCatalog.length > 0
   const fontSlotList: AtlasFontInfo[] = isRuntime
@@ -889,17 +1228,55 @@ export function compileTreeToIR({
     : []
   const fontSlotIndexByKey = new Map<string, number>()
   const fontSlotIndexByName: Record<string, number> = {}
+  const warnings: string[] = []
+  const seenWarnings = new Set<string>()
+  const emitWarning = (msg: string): void => {
+    if (seenWarnings.has(msg))
+      return
+    seenWarnings.add(msg)
+    warnings.push(msg)
+    onWarning?.(msg)
+  }
 
-  const registerFontSlot = (cfg: FontSlotSpec, explicitName?: string): number => {
-    if (isRuntime) {
-      return matchPrebakedFont(fontCatalog, cfg.font, cfg.size, cfg.weight)
+  const resolveBuildFontName = (familyVal: unknown, fallback: string): string => {
+    const candidates = parseFontFamilyList(familyVal)
+    for (const cand of candidates) {
+      const low = cand.toLowerCase()
+      const found = fontNames.find(n => n.toLowerCase() === low)
+      if (found)
+        return found
     }
-    const lineH
-      = cfg.lineHeight != null
-        ? cfg.lineHeight <= 3
-          ? Math.round(cfg.size * cfg.lineHeight)
-          : Math.round(cfg.lineHeight)
-        : Math.round(cfg.size * 1.2)
+    return fallback
+  }
+
+  const registerFontSlot = (cfg: FontSlotSpec, explicitName?: string, resolvedLineHeightPx?: number): number => {
+    if (isRuntime) {
+      const match = matchPrebakedFont(fontCatalog, cfg.font, cfg.size, cfg.weight)
+      const matched = fontCatalog[match.index]
+      if (matched) {
+        if (cfg.font && !match.matchedFamily) {
+          const availableFonts = [
+            ...new Set(fontCatalog.map(f => f.font)),
+          ]
+          emitWarning(
+            `cf-og: font-family "${cfg.font}" matched no baked font; falling back to "${matched.font}". Available fonts: ${availableFonts.join(', ')}.`,
+          )
+        }
+        const roundedReq = Math.round(match.requestedSize)
+        if (Math.abs((matched.size ?? 20) - roundedReq) > 0) {
+          const availableSizes = [
+            ...new Set(fontCatalog.filter(f => f.font === matched.font).map(f => f.size)),
+          ].sort((a, b) => a - b)
+          emitWarning(
+            `cf-og: font-size ${roundedReq}px for "${matched.font}" is not baked; snapped to ${matched.size}px. Available sizes: ${availableSizes.join(', ')}px. Add it to fontSlots in your cfOg() config to render at exact size.`,
+          )
+        }
+      }
+      return match.index
+    }
+    const lineH = resolvedLineHeightPx !== undefined
+      ? Math.round(resolvedLineHeightPx)
+      : parseLineHeight(cfg.lineHeight, cfg.size, 1.2)
     const key = normalizeFontKey(cfg.font, cfg.size, cfg.weight, lineH, cfg.letterSpacing)
     let idx = fontSlotIndexByKey.get(key)
     if (idx === undefined) {
@@ -956,24 +1333,18 @@ export function compileTreeToIR({
       return fontSlotIndexByName[explicitSlot]!
     }
     const rawFam = style.fontFamily
-      ? String(style.fontFamily).replace(/^['"]|['"]$/g, '').trim()
+      ? String(style.fontFamily).trim()
       : ''
     const fontName = isRuntime
       ? rawFam || inheritedFont
-      : rawFam && fontNames.includes(rawFam)
-        ? rawFam
+      : rawFam
+        ? resolveBuildFontName(rawFam, inheritedFont)
         : inheritedFont
     const size = parsePx(style.fontSize, 20)
     const weight = style.fontWeight != null
       ? Number(style.fontWeight)
       : undefined
-    const lhRaw = style.lineHeight
-    const lineHeight
-      = lhRaw != null
-        ? parsePx(lhRaw, 1.25) <= 3 && !String(lhRaw).endsWith('px')
-          ? Math.round(size * parsePx(lhRaw, 1.25))
-          : Math.round(parsePx(lhRaw, size * 1.25))
-        : Math.round(size * 1.25)
+    const lineHeight = parseLineHeight(style.lineHeight, size, 1.25)
     let ls = 0
     if (style.letterSpacing != null) {
       const s = String(style.letterSpacing).trim()
@@ -990,7 +1361,7 @@ export function compileTreeToIR({
       weight,
       lineHeight,
       letterSpacing: ls,
-    })
+    }, undefined, lineHeight)
   }
 
   const defaultFont = fontNames[0] ?? fontCatalog?.[0]?.font ?? ''
@@ -1060,7 +1431,13 @@ export function compileTreeToIR({
     if (Number(style.flexShrink ?? 0) > 0)
       xflags |= XFLAG_FLEX_SHRINK
 
-    const fgColor = style.color ?? item.inheritedColor
+    const rawFgColor = style.color
+    const fgLower = rawFgColor != null
+      ? String(rawFgColor).trim().toLowerCase()
+      : ''
+    const fgColor = !rawFgColor || fgLower === 'currentcolor' || fgLower === 'inherit'
+      ? item.inheritedColor
+      : rawFgColor
     const bgRaw = style.backgroundColor ?? style.background ?? null
     const rootGrad = ni === 0 && solidBg
       ? parseLinearGradient(bgRaw)
@@ -1076,16 +1453,23 @@ export function compileTreeToIR({
       flags |= FLAG_HAS_BG
     }
     else if (bgRaw && !String(bgRaw).includes('gradient')) {
-      bgRgba = parseColorRgba(bgRaw)
+      const bgVal = String(bgRaw).trim().toLowerCase() === 'currentcolor'
+        ? fgColor
+        : bgRaw
+      bgRgba = parseColorRgba(bgVal)
       if (bgRgba >>> 24 > 0)
         flags |= FLAG_HAS_BG
     }
 
-    const border = parseBorder(style)
+    const border = parseBorder(style, fgColor)
     if (border.width > 0 && border.rgba >>> 24 > 0)
       flags |= FLAG_HAS_BORDER
 
     const pad = parsePadding(style, ctxW)
+    const isAbs = (flags & FLAG_POS_ABS) !== 0
+    const absMargin = isAbs
+      ? parseMargin(style, ctxW)
+      : null
     const gapVal = parsePx(style.gap, 0, ctxW)
     const rowGap = parsePx(style.rowGap, gapVal, ctxH)
     const colGap = parsePx(style.columnGap, gapVal, ctxW)
@@ -1198,13 +1582,20 @@ export function compileTreeToIR({
       }
       if (props.pillStyle) {
         const pbg = ps.backgroundColor
-          ? parseColorRgba(ps.backgroundColor)
+          ? parseColorRgba(
+              String(ps.backgroundColor).trim().toLowerCase() === 'currentcolor'
+                ? (ps.color && String(ps.color).trim().toLowerCase() !== 'currentcolor'
+                    ? ps.color
+                    : fgColor)
+                : ps.backgroundColor,
+            )
           : 0
-        const pbd = parseBorder(ps)
+        const pfgStr = ps.color && String(ps.color).trim().toLowerCase() !== 'currentcolor'
+          ? ps.color
+          : fgColor
+        const pbd = parseBorder(ps, pfgStr)
         const ppad = parsePadding(ps, ctxW)
-        const pfg = ps.color
-          ? parseColorRgba(ps.color)
-          : parseColorRgba(fgColor)
+        const pfg = parseColorRgba(pfgStr)
         const pRadius = Math.max(
           0,
           Math.min(255, Math.round(parsePx(ps.borderRadius, parsePx(style.borderRadius, 0)))),
@@ -1232,10 +1623,29 @@ export function compileTreeToIR({
       }
     }
 
-    const nodeW = Math.round(parsePx(style.width ?? props.width, 0, ctxW))
-    const nodeH = Math.round(parsePx(style.height ?? props.height, 0, ctxH))
-    let maxW = Math.round(parsePx(style.maxWidth ?? props.maxWidth, 0, ctxW))
-    const maxH = Math.round(parsePx(style.maxHeight ?? props.maxHeight, 0, ctxH))
+    const isContentBox = String(style.boxSizing ?? 'border-box').trim().toLowerCase() === 'content-box'
+    const rawW = Math.round(parsePx(style.width ?? props.width, 0, ctxW))
+    const rawH = Math.round(parsePx(style.height ?? props.height, 0, ctxH))
+    const rawMaxW = Math.round(parsePx(style.maxWidth ?? props.maxWidth, 0, ctxW))
+    const rawMaxH = Math.round(parsePx(style.maxHeight ?? props.maxHeight, 0, ctxH))
+    const extraW = isContentBox
+      ? pad.left + pad.right + border.width * 2
+      : 0
+    const extraH = isContentBox
+      ? pad.top + pad.bottom + border.width * 2
+      : 0
+    const nodeW = rawW > 0
+      ? rawW + extraW
+      : 0
+    const nodeH = rawH > 0
+      ? rawH + extraH
+      : 0
+    let maxW = rawMaxW > 0
+      ? rawMaxW + extraW
+      : 0
+    const maxH = rawMaxH > 0
+      ? rawMaxH + extraH
+      : 0
     // Match CSS wrapping behavior: in runtime HTML mode, unconstrained text/pill-lists
     // inside a parent with known inner width wrap to parentW instead of overflowing.
     if (
@@ -1254,7 +1664,57 @@ export function compileTreeToIR({
     if (kind === NODE_BOX) {
       const elemKids = (el.children ?? []).filter(
         (c): c is ElementNode => c != null && typeof c === 'object',
-      )
+      ).map((kid): ElementNode => {
+        const ks = kid.props?.style ?? {}
+        if (String(ks.position ?? '').toLowerCase() === 'absolute')
+          return kid
+        const m = parseMargin(ks, {
+          canvasW: width,
+          canvasH: height,
+          refSize: nodeW > 0
+            ? nodeW - pad.left - pad.right
+            : item.parentW - pad.left - pad.right,
+        })
+        if (m.top === 0 && m.right === 0 && m.bottom === 0 && m.left === 0)
+          return kid
+        const innerStyle: StyleSpec = { ...ks }
+        delete innerStyle.margin
+        delete innerStyle.marginX
+        delete innerStyle.marginHorizontal
+        delete innerStyle.marginY
+        delete innerStyle.marginVertical
+        delete innerStyle.marginTop
+        delete innerStyle.marginRight
+        delete innerStyle.marginBottom
+        delete innerStyle.marginLeft
+        delete innerStyle.flexGrow
+        delete innerStyle.flexShrink
+        return {
+          type: 'box',
+          props: {
+            style: {
+              display: 'flex',
+              flexDirection: 'column',
+              paddingTop: m.top,
+              paddingRight: m.right,
+              paddingBottom: m.bottom,
+              paddingLeft: m.left,
+              ...(ks.flexGrow != null
+                ? { flexGrow: ks.flexGrow }
+                : {}),
+              ...(ks.flexShrink != null
+                ? { flexShrink: ks.flexShrink }
+                : {}),
+            },
+          },
+          children: [
+            {
+              ...kid,
+              props: { ...kid.props, style: innerStyle },
+            },
+          ],
+        }
+      })
       if (elemKids.length > 0) {
         firstChild = queue.length
         childCount = elemKids.length
@@ -1310,10 +1770,11 @@ export function compileTreeToIR({
           queue.push({
             el: kid,
             inheritedColor: fgColor,
-            inheritedFont:
-              style.fontFamily && (isRuntime || fontNames.includes(style.fontFamily))
-                ? style.fontFamily
-                : item.inheritedFont,
+            inheritedFont: style.fontFamily
+              ? isRuntime
+                ? String(style.fontFamily).trim()
+                : resolveBuildFontName(style.fontFamily, item.inheritedFont)
+              : item.inheritedFont,
             parentW: Math.max(0, kidParentW),
             parentH: Math.max(0, innerH),
             parentIsCol: !isRow,
@@ -1342,8 +1803,8 @@ export function compileTreeToIR({
       firstChild,
       childCount,
       fontSlot,
-      x: Math.round(parsePx(style.left ?? style.x ?? props.x, 0, ctxW)),
-      y: Math.round(parsePx(style.top ?? style.y ?? props.y, 0, ctxH)),
+      x: Math.round(parsePx(style.left ?? style.x ?? props.x, 0, ctxW)) + (absMargin?.left ?? 0),
+      y: Math.round(parsePx(style.top ?? style.y ?? props.y, 0, ctxH)) + (absMargin?.top ?? 0),
       width: nodeW,
       height: nodeH,
       maxWidth: maxW,
@@ -1448,6 +1909,7 @@ export function compileTreeToIR({
     slotKinds,
     nodeIndexByName,
     nodeCount: nodes.length,
+    warnings,
   }
 }
 
@@ -1466,6 +1928,7 @@ export function compileHtmlToRuntimeIR(
     solidBg = true,
     debug = false,
     values = {},
+    onWarning,
   }: CompileHtmlRuntimeOptions = {},
 ): CompileHtmlRuntimeResult {
   const { tree } = parseTemplateHtml(html)
@@ -1482,6 +1945,7 @@ export function compileHtmlToRuntimeIR(
     spriteIndexByName,
     solidBg,
     inlineValues,
+    onWarning,
   })
 
   // Encode only the dynamic slots referenced by the HTML (pill lists / inline RGBA images / sprites)
@@ -1558,5 +2022,6 @@ export function compileHtmlToRuntimeIR(
     slotCount: ir.slotNames.length,
     width,
     height,
+    warnings: ir.warnings,
   }
 }

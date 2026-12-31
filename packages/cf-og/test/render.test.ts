@@ -106,4 +106,26 @@ describe('imageResponse & Wasm renderer', () => {
       colorType: 2,
     })
   })
+
+  it('forwards font fallback and unbaked size warnings via onWarning and result.warnings', () => {
+    const warnings: string[] = []
+    const htmlRenderer = createHtmlRenderer({
+      wasm: wasmModule,
+      atlas,
+      meta,
+      maxWidth: 1200,
+      maxHeight: 630,
+      onWarning: msg => warnings.push(msg),
+    })
+
+    const res = htmlRenderer.render(`
+      <div style="display:flex;width:100vw;height:100vh;padding:32px;background:#0f172a;">
+        <h1 style="font-family:'Inter', 'newsreader', serif;font-size:48px;color:white;">Warned</h1>
+      </div>
+    `, { width: 640, height: 360 })
+
+    expect(res.warnings).toHaveLength(1)
+    expect(res.warnings?.[0]).toContain('font-size 48px for "newsreader" is not baked')
+    expect(warnings).toEqual(res.warnings)
+  })
 })
