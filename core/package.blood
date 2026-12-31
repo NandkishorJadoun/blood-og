@@ -1,5 +1,5 @@
 Package {
-    name: "blood_og"
+    name: "cf_og"
     src: "src"
     caps: []
     ffi: Ffi {

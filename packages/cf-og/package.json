@@ -1,0 +1,69 @@
+{
+  "name": "cf-og",
+  "version": "0.1.0",
+  "description": "Fast, standalone Open Graph PNG renderer for Cloudflare Workers with workers-og ergonomics, powered by Blood wasm32.",
+  "license": "MIT",
+  "private": false,
+  "type": "module",
+  "keywords": [
+    "og",
+    "open-graph",
+    "opengraph",
+    "cloudflare-workers",
+    "workers-og",
+    "png",
+    "wasm",
+    "image-response",
+    "edge"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NandkishorJadoun/blood-og.git",
+    "directory": "packages/cf-og"
+  },
+  "homepage": "https://github.com/NandkishorJadoun/blood-og#readme",
+  "bugs": {
+    "url": "https://github.com/NandkishorJadoun/blood-og/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "cf-og": "./bin/cf-og.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./build": {
+      "types": "./dist/build.d.ts",
+      "import": "./dist/build.js"
+    },
+    "./wasm": "./dist/cf_og.wasm"
+  },
+  "files": [
+    "dist/*.js",
+    "dist/*.d.ts",
+    "dist/*.map",
+    "dist/cf_og.wasm",
+    "bin"
+  ],
+  "scripts": {
+    "build:ts": "tsdown",
+    "dev": "tsdown --watch",
+    "build:wasm": "cd ../../core && PATH=\"/usr/lib/llvm-19/bin:$PATH\" ~/.blood/bin/blood build cf_og --target wasm32-unknown-unknown --emit cdylib --release -o ../packages/cf-og/dist/cf_og.wasm",
+    "build": "pnpm run build:ts && pnpm run build:wasm",
+    "typecheck": "tsc -p tsconfig.build.json --noEmit",
+    "test": "vitest run",
+    "prepublishOnly": "pnpm run typecheck && pnpm run build"
+  },
+  "optionalDependencies": {
+    "@resvg/resvg-wasm": "^2.6.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsdown": "^0.23.13",
+    "typescript": "^7.1.2"
+  }
+}

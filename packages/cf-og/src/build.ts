@@ -14,7 +14,13 @@ import {
   Image,
   Slot,
   compileTreeToIR,
+  type AtlasFontInfo,
+  type ElementNode,
+  type ElementProps,
+  type FontSlotSpec,
+  type StyleSpec,
 } from "./ir-compiler.js";
+import type { CompiledTemplateMeta } from "./index.js";
 
 export {
   parseColorRgba,
@@ -27,63 +33,114 @@ export {
   Image,
   Slot,
 };
+export type { AtlasFontInfo, ElementNode, ElementProps, FontSlotSpec, StyleSpec };
+
+export interface LoadGoogleFontOptions {
+  family: string;
+  weight?: number;
+  text?: string;
+  cacheDir?: string;
+}
+
+export type SpriteInput =
+  | string
+  | { svg: string; width?: number }
+  | { width: number; height: number; data: Uint8Array | ArrayBuffer };
+
+export interface TemplateSpec {
+  width?: number;
+  height?: number;
+  bandHeight?: number;
+  filterMode?: "none" | "sub";
+  alphaBits?: 4 | 8;
+  backgroundColor?: string;
+  debugColor?: string;
+  templateSvg?: string;
+  templateHtml?: string;
+  tree?: ElementNode;
+  fonts: Record<string, Uint8Array | ArrayBuffer>;
+  fallbackFonts?: Array<Uint8Array | ArrayBuffer>;
+  fontSlots?: Record<string, FontSlotSpec>;
+  sprites?: Record<string, SpriteInput>;
+  codepoints?: number[];
+}
+
+export interface CompiledAssets {
+  template: Uint8Array;
+  atlas: Uint8Array;
+  manifest: Uint8Array;
+  meta: CompiledTemplateMeta;
+  writeTo(outDir: string): void;
+}
+
+export interface SfntMetrics {
+  unitsPerEm: number;
+  ascender: number;
+  descender: number;
+  hasGlyph(cp: number): boolean;
+  advanceUnits(cp: number): number;
+}
+
+interface ResvgRendered {
+  pixels: Uint8Array;
+  width: number;
+  height: number;
+}
+
+interface ResvgModule {
+  Resvg: new (
+    svg: string,
+    opts?: {
+      font?: { fontBuffers?: Buffer[]; loadSystemFonts?: boolean };
+      fitTo?: { mode: "original" } | { mode: "width"; value: number };
+    },
+  ) => { render(): ResvgRendered };
+  initWasm(wasm: Buffer): Promise<void>;
+}
 
 const require = createRequire(import.meta.url);
-const { Resvg, initWasm } = require("@resvg/resvg-wasm");
-
+let ResvgCtor: ResvgModule["Resvg"] | null = null;
 let resvgReady = false;
-async function ensureResvg() {
-  if (resvgReady) return;
+
+async function ensureResvg(): Promise<ResvgModule["Resvg"]> {
+  if (resvgReady && ResvgCtor) return ResvgCtor;
+  let mod: ResvgModule;
+  try {
+    mod = require("@resvg/resvg-wasm") as ResvgModule;
+  } catch (err) {
+    throw new Error(
+      `cf-og/build requires "@resvg/resvg-wasm" to rasterize static chrome, glyphs, and SVG sprites. Install it with: pnpm add -D @resvg/resvg-wasm`,
+      { cause: err },
+    );
+  }
   const wasmPath = path.join(
     path.dirname(require.resolve("@resvg/resvg-wasm")),
     "index_bg.wasm",
   );
-  await initWasm(fs.readFileSync(wasmPath));
+  await mod.initWasm(fs.readFileSync(wasmPath));
+  ResvgCtor = mod.Resvg;
   resvgReady = true;
+  return ResvgCtor;
 }
 
 // ---------------------------------------------------------------------------
-// Constants matching src/og.blood
+// Constants matching core/src/og.blood
 // ---------------------------------------------------------------------------
 
-const TPL_MAGIC = 0x54474f42;      // "BOGT"
-const ATLAS_MAGIC = 0x41474f42;    // "BOGA"
-const MANIFEST_MAGIC = 0x46474f42; // "BOGF"
-
-const NODE_BOX = 0;
-const NODE_TEXT = 1;
-const NODE_PILL_LIST = 2;
-const NODE_IMAGE = 3;
-
-const FLAG_UPPERCASE = 1;
-const FLAG_HAS_BORDER = 2;
-const FLAG_HIDE_IF_EMPTY = 4;
-const FLAG_FLEX_ROW = 8;
-const FLAG_FLEX_WRAP = 16;
-const FLAG_POS_ABS = 32;
-const FLAG_HAS_BG = 64;
-const FLAG_STATIC_TEXT = 128;
-
-const XFLAG_WIDTH_STEP = 1;
-const XFLAG_ELLIPSIS = 4;
-const XFLAG_FLEX_SHRINK = 8;
-const XFLAG_HIDE_FALSY = 16;
+const TPL_MAGIC = 0x54474f42; // "BOGT"
+const ATLAS_MAGIC = 0x41474f42; // "BOGA"
 
 const GFLAG_ALPHA8 = 1;
-
-const NONE_U16 = 0xffff;
-const NONE_U8 = 0xff;
 const ADLER_BASE = 65521;
 
-const NODE_STRIDE = 64;
 const BAND_ENTRY_SIZE = 16;
 const FONT_ENTRY_SIZE = 20;
 const GLYPH_ENTRY_SIZE = 16;
 const SPRITE_ENTRY_SIZE = 16;
 
 // Rich default Unicode coverage: printable ASCII + currency + smart punctuation + Latin-1 accents
-export const DEFAULT_CODEPOINTS = (() => {
-  const set = new Set();
+export const DEFAULT_CODEPOINTS: number[] = (() => {
+  const set = new Set<number>();
   for (let cp = 0x20; cp <= 0x7e; cp++) set.add(cp);
   const extra = [
     0x00a2, 0x00a3, 0x00a5, 0x00a9, 0x00ae, 0x00b0, 0x00b1, 0x00b7,
@@ -109,8 +166,8 @@ export async function loadGoogleFont({
   family,
   weight = 400,
   text,
-  cacheDir = ".cache/blood-og/fonts",
-}) {
+  cacheDir = ".cache/cf-og/fonts",
+}: LoadGoogleFontOptions): Promise<Buffer> {
   const key = crypto
     .createHash("sha256")
     .update(`${family}:${weight}:${text ?? ""}`)
@@ -140,7 +197,7 @@ export async function loadGoogleFont({
   if (!match) {
     throw new Error(`Could not find ttf/otf/woff URL in Google Fonts response for ${family} ${weight}`);
   }
-  const fontUrl = match[1].replace(/['"]/g, "");
+  const fontUrl = match[1]!.replace(/['"]/g, "");
   const fontRes = await fetch(fontUrl);
   if (!fontRes.ok) {
     throw new Error(`Google Fonts binary download failed (${fontRes.status}) from ${fontUrl}`);
@@ -155,8 +212,8 @@ export async function loadGoogleFont({
 // WOFF -> SFNT decoder & metrics parser (with glyph presence check)
 // ---------------------------------------------------------------------------
 
-export function woffToSfnt(input) {
-  const buf = Buffer.from(input);
+export function woffToSfnt(input: Uint8Array | ArrayBuffer): Buffer {
+  const buf = input instanceof ArrayBuffer ? Buffer.from(input) : Buffer.from(input.buffer, input.byteOffset, input.byteLength);
   const sig = buf.readUInt32BE(0);
   if (sig === 0x00010000 || sig === 0x4f54544f) return buf;
   if (sig !== 0x774f4646) {
@@ -165,7 +222,7 @@ export function woffToSfnt(input) {
 
   const flavor = buf.readUInt32BE(4);
   const numTables = buf.readUInt16BE(12);
-  const tables = [];
+  const tables: Array<{ tag: number; raw: Buffer; origLength: number; origChecksum: number }> = [];
   let dirPos = 44;
   for (let i = 0; i < numTables; i++) {
     const tag = buf.readUInt32BE(dirPos);
@@ -192,7 +249,7 @@ export function woffToSfnt(input) {
   const rangeShift = numTables * 16 - searchRange;
 
   let dataOffset = 12 + numTables * 16;
-  const offsets = [];
+  const offsets: number[] = [];
   for (const t of tables) {
     offsets.push(dataOffset);
     dataOffset += (t.origLength + 3) & ~3;
@@ -206,20 +263,20 @@ export function woffToSfnt(input) {
   out.writeUInt16BE(rangeShift, 10);
 
   for (let i = 0; i < tables.length; i++) {
-    const t = tables[i];
+    const t = tables[i]!;
     const rec = 12 + i * 16;
     out.writeUInt32BE(t.tag, rec);
     out.writeUInt32BE(t.origChecksum, rec + 4);
-    out.writeUInt32BE(offsets[i], rec + 8);
+    out.writeUInt32BE(offsets[i]!, rec + 8);
     out.writeUInt32BE(t.origLength, rec + 12);
-    t.raw.copy(out, offsets[i]);
+    t.raw.copy(out, offsets[i]!);
   }
   return out;
 }
 
-export function parseSfntMetrics(sfnt) {
+export function parseSfntMetrics(sfnt: Buffer): SfntMetrics {
   const numTables = sfnt.readUInt16BE(4);
-  const tables = new Map();
+  const tables = new Map<string, Buffer>();
   for (let i = 0; i < numTables; i++) {
     const rec = 12 + i * 16;
     tables.set(
@@ -235,6 +292,9 @@ export function parseSfntMetrics(sfnt) {
   const hhea = tables.get("hhea");
   const hmtx = tables.get("hmtx");
   const cmap = tables.get("cmap");
+  if (!head || !hhea || !hmtx || !cmap) {
+    throw new Error("Font missing required SFNT table (head, hhea, hmtx, or cmap)");
+  }
 
   const unitsPerEm = head.readUInt16BE(18);
   const ascender = hhea.readInt16BE(4);
@@ -264,19 +324,19 @@ export function parseSfntMetrics(sfnt) {
   const idDeltaOff = startCodeOff + segCount * 2;
   const idRangeOff = idDeltaOff + segCount * 2;
 
-  function codepointToGlyphId(cp) {
+  function codepointToGlyphId(cp: number): number {
     if (cp > 0xffff) return 0;
     for (let i = 0; i < segCount; i++) {
-      const end = cmap.readUInt16BE(endCodeOff + i * 2);
+      const end = cmap!.readUInt16BE(endCodeOff + i * 2);
       if (cp <= end) {
-        const start = cmap.readUInt16BE(startCodeOff + i * 2);
+        const start = cmap!.readUInt16BE(startCodeOff + i * 2);
         if (cp < start) return 0;
-        const delta = cmap.readInt16BE(idDeltaOff + i * 2);
-        const rangeOffset = cmap.readUInt16BE(idRangeOff + i * 2);
+        const delta = cmap!.readInt16BE(idDeltaOff + i * 2);
+        const rangeOffset = cmap!.readUInt16BE(idRangeOff + i * 2);
         if (rangeOffset === 0) return (cp + delta) & 0xffff;
         const pos = idRangeOff + i * 2 + rangeOffset + (cp - start) * 2;
-        if (pos + 2 > cmap.length) return 0;
-        const gid = cmap.readUInt16BE(pos);
+        if (pos + 2 > cmap!.length) return 0;
+        const gid = cmap!.readUInt16BE(pos);
         return gid === 0 ? 0 : (gid + delta) & 0xffff;
       }
     }
@@ -287,10 +347,10 @@ export function parseSfntMetrics(sfnt) {
     unitsPerEm,
     ascender,
     descender,
-    hasGlyph(cp) {
+    hasGlyph(cp: number): boolean {
       return codepointToGlyphId(cp) !== 0;
     },
-    advanceUnits(cp) {
+    advanceUnits(cp: number): number {
       const gid = codepointToGlyphId(cp);
       const idx = gid < numberOfHMetrics ? gid : numberOfHMetrics - 1;
       return hmtx.readUInt16BE(idx * 4);
@@ -302,19 +362,26 @@ export function parseSfntMetrics(sfnt) {
 // Adler-32 & Banded Template Builder ("BOGT" v2)
 // ---------------------------------------------------------------------------
 
-function adler32Bytes(buf) {
+function adler32Bytes(buf: Buffer): number {
   let s1 = 1;
   let s2 = 0;
   for (let i = 0; i < buf.length; i++) {
-    s1 += buf[i];
+    s1 += buf[i]!;
     if (s1 >= ADLER_BASE) s1 -= ADLER_BASE;
     s2 += s1;
     if (s2 >= ADLER_BASE) s2 -= ADLER_BASE;
   }
-  return (((s2 << 16) | s1) >>> 0);
+  return ((s2 << 16) | s1) >>> 0;
 }
 
-function buildTemplateBin(rgba, width, height, bandHeight = 16, filterMode = 0, bgRgba = 0xffffffff) {
+function buildTemplateBin(
+  rgba: Uint8Array,
+  width: number,
+  height: number,
+  bandHeight = 16,
+  filterMode = 0,
+  bgRgba = 0xffffffff,
+): { template: Uint8Array; bandCount: number; deflateBytes: number } {
   const rowBytes = width * 3;
   const rowStride = rowBytes + 1;
   const rawRgb = Buffer.alloc(height * rowBytes);
@@ -325,27 +392,27 @@ function buildTemplateBin(rgba, width, height, bandHeight = 16, filterMode = 0, 
 
   for (let i = 0; i < width * height; i++) {
     const o = i * 4;
-    const a = rgba[o + 3];
+    const a = rgba[o + 3]!;
     const d = i * 3;
     if (a === 255) {
-      rawRgb[d] = rgba[o];
-      rawRgb[d + 1] = rgba[o + 1];
-      rawRgb[d + 2] = rgba[o + 2];
+      rawRgb[d] = rgba[o]!;
+      rawRgb[d + 1] = rgba[o + 1]!;
+      rawRgb[d + 2] = rgba[o + 2]!;
     } else if (a === 0) {
       rawRgb[d] = bgr;
       rawRgb[d + 1] = bgg;
       rawRgb[d + 2] = bgb;
     } else {
       const inv = 255 - a;
-      rawRgb[d] = Math.round((rgba[o] * a + bgr * inv) / 255);
-      rawRgb[d + 1] = Math.round((rgba[o + 1] * a + bgg * inv) / 255);
-      rawRgb[d + 2] = Math.round((rgba[o + 2] * a + bgb * inv) / 255);
+      rawRgb[d] = Math.round((rgba[o]! * a + bgr * inv) / 255);
+      rawRgb[d + 1] = Math.round((rgba[o + 1]! * a + bgg * inv) / 255);
+      rawRgb[d + 2] = Math.round((rgba[o + 2]! * a + bgb * inv) / 255);
     }
   }
 
   const bandCount = Math.ceil(height / bandHeight);
   const bandTable = Buffer.alloc(bandCount * BAND_ENTRY_SIZE);
-  const deflateBlocks = [];
+  const deflateBlocks: Buffer[] = [];
   let deflateCursor = 0;
 
   for (let b = 0; b < bandCount; b++) {
@@ -358,11 +425,11 @@ function buildTemplateBin(rgba, width, height, bandHeight = 16, filterMode = 0, 
       const src = (yStart + r) * rowBytes;
       if (filterMode === 1) {
         filtered[dst] = 1;
-        filtered[dst + 1] = rawRgb[src];
-        filtered[dst + 2] = rawRgb[src + 1];
-        filtered[dst + 3] = rawRgb[src + 2];
+        filtered[dst + 1] = rawRgb[src]!;
+        filtered[dst + 2] = rawRgb[src + 1]!;
+        filtered[dst + 3] = rawRgb[src + 2]!;
         for (let x = 3; x < rowBytes; x++) {
-          filtered[dst + 1 + x] = (rawRgb[src + x] - rawRgb[src + x - 3]) & 0xff;
+          filtered[dst + 1 + x] = (rawRgb[src + x]! - rawRgb[src + x - 3]!) & 0xff;
         }
       } else {
         filtered[dst] = 0;
@@ -416,7 +483,7 @@ function buildTemplateBin(rgba, width, height, bandHeight = 16, filterMode = 0, 
 // Atlas v2 Builder ("BOGA") — Sorted codepoints + fallback fonts + RGBA sprites
 // ---------------------------------------------------------------------------
 
-function xmlEscape(ch) {
+function xmlEscape(ch: string): string {
   if (ch === "&") return "&amp;";
   if (ch === "<") return "&lt;";
   if (ch === ">") return "&gt;";
@@ -425,7 +492,20 @@ function xmlEscape(ch) {
   return ch;
 }
 
+interface FallbackFontEntry {
+  sfnt: Buffer;
+  metrics: SfntMetrics;
+}
+
+interface SpriteEntryData {
+  name: string;
+  width: number;
+  height: number;
+  data: Uint8Array;
+}
+
 function buildAtlasV2({
+  Resvg,
   fontSlots,
   fontSfntByName,
   fontMetricsByName,
@@ -433,25 +513,42 @@ function buildAtlasV2({
   codepoints = DEFAULT_CODEPOINTS,
   alphaBits = 8,
   sprites = [],
-}) {
+}: {
+  Resvg: ResvgModule["Resvg"];
+  fontSlots: AtlasFontInfo[];
+  fontSfntByName: Record<string, Buffer>;
+  fontMetricsByName: Record<string, SfntMetrics>;
+  fallbackFonts?: FallbackFontEntry[];
+  codepoints?: number[];
+  alphaBits?: 4 | 8;
+  sprites?: SpriteEntryData[];
+}): Uint8Array {
   const sortedCps = [...new Set(codepoints)].sort((a, b) => a - b);
   const useAlpha8 = alphaBits === 8;
 
   const fontTableSize = fontSlots.length * FONT_ENTRY_SIZE;
-  const glyphEntries = [];
-  const pixelChunks = [];
+  const glyphEntries: Array<{
+    cp: number;
+    chunkIdx: number;
+    w: number;
+    h: number;
+    bx: number;
+    by: number;
+    advQ4: number;
+    flags: number;
+  }> = [];
+  const pixelChunks: Buffer[] = [];
   const fontTable = Buffer.alloc(fontTableSize);
 
   const headerSize = 32;
   const fontTableOff = headerSize;
   const glyphTableOff = fontTableOff + fontTableSize;
 
-  // First pass: collect glyph bitmaps so we know exact table sizes before writing offsets
-  const pendingPixelOffsets = [];
+  const pendingPixelOffsets: number[] = [];
   let glyphCursor = 0;
 
   for (let fi = 0; fi < fontSlots.length; fi++) {
-    const slot = fontSlots[fi];
+    const slot = fontSlots[fi]!;
     const primarySfnt = fontSfntByName[slot.font];
     const primaryM = fontMetricsByName[slot.font];
     if (!primarySfnt || !primaryM) {
@@ -480,7 +577,6 @@ function buildAtlasV2({
 
     let addedForFont = 0;
     for (const cp of sortedCps) {
-      // Pick primary font if it has the glyph, else first fallback font that has it
       let sfnt = primarySfnt;
       let m = primaryM;
       let useScale = scale;
@@ -512,7 +608,7 @@ function buildAtlasV2({
       let minX = cw, minY = ch, maxX = -1, maxY = -1;
       for (let y = 0; y < ch; y++) {
         for (let x = 0; x < cw; x++) {
-          if (px[(y * cw + x) * 4 + 3] >= 4) {
+          if (px[(y * cw + x) * 4 + 3]! >= 4) {
             if (x < minX) minX = x;
             if (x > maxX) maxX = x;
             if (y < minY) minY = y;
@@ -529,23 +625,23 @@ function buildAtlasV2({
 
       const w = maxX - minX + 1;
       const h = maxY - minY + 1;
-      let packed;
+      let packed: Buffer;
       if (useAlpha8) {
         packed = Buffer.alloc(w * h);
         for (let py = 0; py < h; py++) {
           for (let pxi = 0; pxi < w; pxi++) {
-            packed[py * w + pxi] = px[((minY + py) * cw + (minX + pxi)) * 4 + 3];
+            packed[py * w + pxi] = px[((minY + py) * cw + (minX + pxi)) * 4 + 3]!;
           }
         }
       } else {
         packed = Buffer.alloc((w * h + 1) >> 1);
         for (let py = 0; py < h; py++) {
           for (let pxi = 0; pxi < w; pxi++) {
-            const a8 = px[((minY + py) * cw + (minX + pxi)) * 4 + 3];
+            const a8 = px[((minY + py) * cw + (minX + pxi)) * 4 + 3]!;
             const a4 = Math.min(15, Math.round((a8 * 15) / 255));
             const lin = py * w + pxi;
-            if ((lin & 1) === 0) packed[lin >> 1] |= a4 << 4;
-            else packed[lin >> 1] |= a4;
+            if ((lin & 1) === 0) packed[lin >> 1] = (packed[lin >> 1] ?? 0) | (a4 << 4);
+            else packed[lin >> 1] = (packed[lin >> 1] ?? 0) | a4;
           }
         }
       }
@@ -570,9 +666,9 @@ function buildAtlasV2({
   }
 
   // Sprite entries (straight RGBA8)
-  const spriteEntries = [];
+  const spriteEntries: Array<{ id: number; chunkIdx: number; w: number; h: number }> = [];
   for (let i = 0; i < sprites.length; i++) {
-    const sp = sprites[i];
+    const sp = sprites[i]!;
     const chunkIdx = pixelChunks.length;
     pixelChunks.push(Buffer.from(sp.data));
     spriteEntries.push({ id: i, chunkIdx, w: sp.width, h: sp.height });
@@ -591,10 +687,10 @@ function buildAtlasV2({
 
   const glyphTable = Buffer.alloc(glyphTableSize);
   for (let i = 0; i < glyphEntries.length; i++) {
-    const g = glyphEntries[i];
+    const g = glyphEntries[i]!;
     const o = i * GLYPH_ENTRY_SIZE;
     glyphTable.writeUInt32LE(g.cp, o);
-    glyphTable.writeUInt32LE(g.chunkIdx >= 0 ? pendingPixelOffsets[g.chunkIdx] : 0, o + 4);
+    glyphTable.writeUInt32LE(g.chunkIdx >= 0 ? pendingPixelOffsets[g.chunkIdx]! : 0, o + 4);
     glyphTable.writeUInt8(g.w, o + 8);
     glyphTable.writeUInt8(g.h, o + 9);
     glyphTable.writeInt8(Math.max(-128, Math.min(127, g.bx)), o + 10);
@@ -605,10 +701,10 @@ function buildAtlasV2({
 
   const spriteTable = Buffer.alloc(spriteTableSize);
   for (let i = 0; i < spriteEntries.length; i++) {
-    const sp = spriteEntries[i];
+    const sp = spriteEntries[i]!;
     const o = i * SPRITE_ENTRY_SIZE;
     spriteTable.writeUInt32LE(sp.id, o);
-    spriteTable.writeUInt32LE(pendingPixelOffsets[sp.chunkIdx], o + 4);
+    spriteTable.writeUInt32LE(pendingPixelOffsets[sp.chunkIdx]!, o + 4);
     spriteTable.writeUInt16LE(sp.w, o + 8);
     spriteTable.writeUInt16LE(sp.h, o + 10);
   }
@@ -634,14 +730,14 @@ function buildAtlasV2({
 // ---------------------------------------------------------------------------
 
 /**
- * Compile a `blood-og` v2 template from either:
+ * Compile a `cf-og` v2 template from either:
  *   - a declarative/JSX element tree (`tree`), OR
  *   - an HTML string with inline CSS (`templateHtml`)
  * combined with optional static SVG chrome (`templateSvg` or inline `<svg>`),
  * fonts, fallback fonts, curated RGBA sprites, and Unicode codepoints.
  */
-export async function compileTemplate(spec) {
-  await ensureResvg();
+export async function compileTemplate(spec: TemplateSpec): Promise<CompiledAssets> {
+  const Resvg = await ensureResvg();
   const {
     width = 1200,
     height = 630,
@@ -653,9 +749,9 @@ export async function compileTemplate(spec) {
   } = spec;
 
   // 1. Parse fonts & fallback fonts
-  const fontSfntByName = {};
-  const fontMetricsByName = {};
-  const allFontBuffers = [];
+  const fontSfntByName: Record<string, Buffer> = {};
+  const fontMetricsByName: Record<string, SfntMetrics> = {};
+  const allFontBuffers: Buffer[] = [];
   const fontNames = Object.keys(spec.fonts ?? {});
   if (fontNames.length === 0) {
     throw new Error("compileTemplate requires at least one font in `spec.fonts`");
@@ -667,7 +763,7 @@ export async function compileTemplate(spec) {
     allFontBuffers.push(sfnt);
   }
 
-  const fallbackFonts = [];
+  const fallbackFonts: FallbackFontEntry[] = [];
   for (const fb of spec.fallbackFonts ?? []) {
     const sfnt = woffToSfnt(fb);
     fallbackFonts.push({ sfnt, metrics: parseSfntMetrics(sfnt) });
@@ -676,7 +772,7 @@ export async function compileTemplate(spec) {
 
   // 2. Resolve authoring input (templateHtml vs tree)
   let tree = spec.tree;
-  let embeddedSvgs = [];
+  let embeddedSvgs: string[] = [];
   if (!tree && spec.templateHtml) {
     const parsed = parseTemplateHtml(spec.templateHtml);
     tree = parsed.tree;
@@ -713,20 +809,22 @@ export async function compileTemplate(spec) {
   );
 
   // 4. Rasterize curated SVG/RGBA sprites for atlas.bin
-  const spriteList = [];
-  const spriteIndexByName = new Map();
+  const spriteList: SpriteEntryData[] = [];
+  const spriteIndexByName = new Map<string, number>();
   for (const [name, entry] of Object.entries(spec.sprites ?? {})) {
     spriteIndexByName.set(name, spriteList.length);
-    if (typeof entry === "string" || entry?.svg) {
+    if (typeof entry === "string" || "svg" in entry) {
       const svg = typeof entry === "string" ? entry : entry.svg;
       const targetW = typeof entry === "object" ? entry.width : undefined;
-      const fitTo = targetW ? { mode: "width", value: targetW } : { mode: "original" };
+      const fitTo: { mode: "original" } | { mode: "width"; value: number } = targetW
+        ? { mode: "width", value: targetW }
+        : { mode: "original" };
       const r = new Resvg(svg, {
         font: { fontBuffers: allFontBuffers, loadSystemFonts: false },
         fitTo,
       }).render();
       spriteList.push({ name, width: r.width, height: r.height, data: r.pixels });
-    } else if (entry?.data && entry?.width && entry?.height) {
+    } else if ("data" in entry && entry.width && entry.height) {
       spriteList.push({
         name,
         width: entry.width,
@@ -759,6 +857,7 @@ export async function compileTemplate(spec) {
 
   // 6. Build sorted-codepoint Atlas v2 ("BOGA" v2)
   const atlas = buildAtlasV2({
+    Resvg,
     fontSlots: fontSlotList,
     fontSfntByName,
     fontMetricsByName,
@@ -768,10 +867,10 @@ export async function compileTemplate(spec) {
     sprites: spriteList,
   });
 
-  const spritesMeta = {};
+  const spritesMeta: Record<string, number> = {};
   for (const [k, v] of spriteIndexByName.entries()) spritesMeta[k] = v;
 
-  const meta = {
+  const meta: CompiledTemplateMeta = {
     version: 2,
     colorMode: "rgb",
     width,
@@ -794,7 +893,7 @@ export async function compileTemplate(spec) {
     atlas,
     manifest,
     meta,
-    writeTo(outDir) {
+    writeTo(outDir: string): void {
       fs.mkdirSync(outDir, { recursive: true });
       fs.writeFileSync(path.join(outDir, "template.bin"), template);
       fs.writeFileSync(path.join(outDir, "atlas.bin"), atlas);
@@ -809,7 +908,8 @@ export async function compileTemplate(spec) {
         }
         return `  ${JSON.stringify(name)}?: string | null;`;
       });
-      const nodeNamesUnion = Object.keys(nodeIndexByName).map((n) => JSON.stringify(n)).join(" | ") || "string";
+      const nodeNamesUnion =
+        Object.keys(nodeIndexByName).map((n) => JSON.stringify(n)).join(" | ") || "string";
 
       fs.writeFileSync(
         path.join(outDir, "index.js"),
@@ -817,7 +917,7 @@ export async function compileTemplate(spec) {
       );
       fs.writeFileSync(
         path.join(outDir, "index.d.ts"),
-        `import type { CompiledTemplate, NodeStyleOverride } from "blood-og";\nexport interface CardValues {\n${slotTypeLines.join("\n")}\n}\nexport type CardNodeName = ${nodeNamesUnion};\nexport type CardStyles = Partial<Record<CardNodeName, NodeStyleOverride>>;\nexport function bindWasm(wasm: WebAssembly.Module): CompiledTemplate;\n`,
+        `import type { CompiledTemplate, NodeStyleOverride } from "cf-og";\nexport interface CardValues {\n${slotTypeLines.join("\n")}\n}\nexport type CardNodeName = ${nodeNamesUnion};\nexport type CardStyles = Partial<Record<CardNodeName, NodeStyleOverride>>;\nexport function bindWasm(wasm: WebAssembly.Module): CompiledTemplate;\n`,
       );
     },
   };
@@ -827,46 +927,65 @@ export async function compileTemplate(spec) {
  * Build a standalone reusable font + sprite atlas (`atlas.bin` + `meta`)
  * for dynamic per-request HTML/CSS mode without requiring a static `template.bin`.
  */
-export async function buildFontAtlas(spec) {
-  await ensureResvg();
+export async function buildFontAtlas(spec: {
+  fonts: Record<string, Uint8Array | ArrayBuffer>;
+  fallbackFonts?: Array<Uint8Array | ArrayBuffer>;
+  fontSlots: Record<string, FontSlotSpec>;
+  sprites?: Record<string, SpriteInput>;
+  codepoints?: number[];
+  alphaBits?: 4 | 8;
+  bandHeight?: number;
+}): Promise<{ atlas: Uint8Array; meta: Partial<CompiledTemplateMeta> }> {
+  const Resvg = await ensureResvg();
   const { alphaBits = 8, bandHeight = 16 } = spec;
-  const fontSfntByName = {};
-  const fontMetricsByName = {};
-  const allFontBuffers = [];
+  const fontSfntByName: Record<string, Buffer> = {};
+  const fontMetricsByName: Record<string, SfntMetrics> = {};
+  const allFontBuffers: Buffer[] = [];
   for (const [name, data] of Object.entries(spec.fonts ?? {})) {
     const sfnt = woffToSfnt(data);
     fontSfntByName[name] = sfnt;
     fontMetricsByName[name] = parseSfntMetrics(sfnt);
     allFontBuffers.push(sfnt);
   }
-  const fallbackFonts = [];
+  const fallbackFonts: FallbackFontEntry[] = [];
   for (const fb of spec.fallbackFonts ?? []) {
     const sfnt = woffToSfnt(fb);
     fallbackFonts.push({ sfnt, metrics: parseSfntMetrics(sfnt) });
     allFontBuffers.push(sfnt);
   }
-  const fontSlotList = Object.values(spec.fontSlots ?? {}).map((cfg) => ({
+  const fontSlotList: AtlasFontInfo[] = Object.values(spec.fontSlots ?? {}).map((cfg) => ({
     font: cfg.font,
     size: Math.round(cfg.size),
     weight: cfg.weight ?? 400,
     lineHeight: cfg.lineHeight != null ? Math.round(cfg.lineHeight) : Math.round(cfg.size * 1.2),
     letterSpacing: cfg.letterSpacing ?? 0,
   }));
-  const spriteList = [];
-  const spritesMeta = {};
+  const spriteList: SpriteEntryData[] = [];
+  const spritesMeta: Record<string, number> = {};
   for (const [name, entry] of Object.entries(spec.sprites ?? {})) {
     spritesMeta[name] = spriteList.length;
-    if (typeof entry === "string" || entry?.svg) {
+    if (typeof entry === "string" || "svg" in entry) {
       const svg = typeof entry === "string" ? entry : entry.svg;
       const targetW = typeof entry === "object" ? entry.width : undefined;
-      const fitTo = targetW ? { mode: "width", value: targetW } : { mode: "original" };
-      const r = new Resvg(svg, { font: { fontBuffers: allFontBuffers, loadSystemFonts: false }, fitTo }).render();
+      const fitTo: { mode: "original" } | { mode: "width"; value: number } = targetW
+        ? { mode: "width", value: targetW }
+        : { mode: "original" };
+      const r = new Resvg(svg, {
+        font: { fontBuffers: allFontBuffers, loadSystemFonts: false },
+        fitTo,
+      }).render();
       spriteList.push({ name, width: r.width, height: r.height, data: r.pixels });
-    } else if (entry?.data && entry?.width && entry?.height) {
-      spriteList.push({ name, width: entry.width, height: entry.height, data: new Uint8Array(entry.data) });
+    } else if ("data" in entry && entry.width && entry.height) {
+      spriteList.push({
+        name,
+        width: entry.width,
+        height: entry.height,
+        data: new Uint8Array(entry.data),
+      });
     }
   }
   const atlas = buildAtlasV2({
+    Resvg,
     fontSlots: fontSlotList,
     fontSfntByName,
     fontMetricsByName,
@@ -875,7 +994,7 @@ export async function buildFontAtlas(spec) {
     alphaBits,
     sprites: spriteList,
   });
-  const meta = {
+  const meta: Partial<CompiledTemplateMeta> = {
     version: 2,
     colorMode: "rgb",
     bandHeight,

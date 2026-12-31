@@ -1,6 +1,6 @@
-# blood-og v2 Design
+# cf-og v2 Design
 
-`blood-og` is a standalone, reusable Open Graph PNG renderer with `workers-og`-inspired authoring ergonomics built for Cloudflare Workers' Free-plan **10 ms CPU limit**.
+`cf-og` is a standalone, reusable Open Graph PNG renderer with `workers-og`-inspired authoring ergonomics built for Cloudflare Workers' Free-plan **10 ms CPU limit**.
 
 The v2 architecture uses a **Static/Dynamic Split + Mini-Flex Binary IR + Dirty-Band 24-bit RGB Truecolor Compositor**:
 - At **build time**, static backgrounds, linear/radial gradients, shadows, SVG logos, and fixed chrome are rasterized via `@resvg/resvg-wasm`, sliced into horizontal bands, and pre-encoded into **byte-aligned DEFLATE sync-flush blocks** with per-band Adler-32 checksums. Dynamic elements authored as declarative flex trees (`Box`/`Text`/`PillList`/`Image`) or inline HTML+CSS (`templateHtml`) are compiled into a flat, BFS-ordered **Mini-Flex binary IR** (`BOGF`), and fonts (with fallback chains) plus curated RGBA sprites are compiled into a **sorted-codepoint atlas** (`BOGA` v2).
@@ -16,16 +16,16 @@ The v2 architecture uses a **Static/Dynamic Split + Mini-Flex Binary IR + Dirty-
 
 ## Package Exports
 
-- **`blood-og`** (runtime, zero Node dependencies, Workers/Node/Bun compatible):
+- **`cf-og`** (runtime, zero Node dependencies, Workers/Node/Bun compatible):
   - `new ImageResponse(compiledTemplate, values, options?)` — extends Web `Response`, defaults to `content-type: image/png` and immutable `cache-control` (disabled when `debug: true`), supports `styles`, `debug`, `timingHeaders`, and reusable `renderer`.
   - `createRenderer(compiledTemplate, options?)` — allocates all Wasm linear-memory buffers once per isolate (configurable `maxPayloadBytes`, default `256 KiB`).
-- **`blood-og/build`** (build-time, Node/Bun):
+- **`cf-og/build`** (build-time, Node/Bun):
   - `compileTemplate(spec)` — accepts `tree` (declarative/JSX flex tree) or `templateHtml` (inline HTML+CSS+`<svg>`), `templateSvg`, `fonts`, `fallbackFonts`, `fontSlots`, `sprites`, `codepoints`, `bandHeight`, `filterMode` (`"none" | "sub"`), and `alphaBits` (`8 | 4`).
   - `h`, `Box`, `Text`, `PillList`, `Image`, `Slot`, `parseTemplateHtml`, `parseInlineStyle`, `parseColorRgba`.
   - `loadGoogleFont({ family, weight, text?, cacheDir? })` — disk-cached Google Fonts fetcher using legacy `User-Agent` to obtain `.ttf`/`.woff`.
   - `woffToSfnt`, `parseSfntMetrics`, `DEFAULT_CODEPOINTS`.
-- **`blood-og` CLI** (`bin/blood-og.mjs`):
-  - `blood-og compile <config.mjs> --out <dir>`
+- **`cf-og` CLI** (`packages/cf-og/bin/cf-og.mjs`):
+  - `cf-og compile <config.mjs> --out <dir>`
 
 ## Binary Asset Format (v2, all little-endian)
 

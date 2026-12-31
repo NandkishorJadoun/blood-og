@@ -1,4 +1,4 @@
-import type { CompiledTemplate, NodeStyleOverride } from "blood-og";
+import type { CompiledTemplate, NodeStyleOverride } from "cf-og";
 export interface CardValues {
   "badge"?: string | { width: number; height: number; data: Uint8Array } | null;
   "title"?: string | null;

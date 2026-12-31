@@ -1,6 +1,6 @@
-import wasm from "../dist/blood_og.wasm";
-import { bindWasm } from "../assets/out/index.js";
-import { ImageResponse, createHtmlRenderer } from "../src-js/index.js";
+import wasm from "cf-og/wasm";
+import { bindWasm } from "../../assets/out/index.js";
+import { ImageResponse, createHtmlRenderer } from "cf-og";
 
 const compiled = bindWasm(wasm);
 const htmlRenderer = createHtmlRenderer({
@@ -65,7 +65,7 @@ function buildDynamicHtml(tpl, sp) {
       </div>
       <div style="display:flex;flex-direction:row;justify-content:space-between;align-items:center;width:100%;">
         <pill-list data-items="HTML -> BOGF,No Resvg,Linear Gradient,₹ € £" data-baseline-offset="20" style="display:flex;flex-wrap:wrap;gap:10px;height:30px;" data-pill-style="font-family:mono;font-size:15px;color:#e0e7ff;background-color:#1e1b4b;border:1px solid #4338ca;border-radius:6px;padding:0 12px;" />
-        <span style="font-family:mono;font-size:16px;color:#9ca3af;">blood-og.dev</span>
+        <span style="font-family:mono;font-size:16px;color:#9ca3af;">cf-og.dev</span>
       </div>
     </div>
   `;

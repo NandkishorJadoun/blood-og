@@ -1,0 +1,16 @@
+{
+  "name": "@cf-og/playground",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "deploy": "cf deploy",
+    "cf-typegen": "cf workers types"
+  },
+  "dependencies": {
+    "cf-og": "workspace:*"
+  },
+  "devDependencies": {
+    "cf": "^1.4.0"
+  }
+}

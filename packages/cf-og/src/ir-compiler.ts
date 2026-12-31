@@ -1,4 +1,4 @@
-// Zero-dependency HTML/CSS -> blood-og Mini-Flex Binary IR ("BOGF" v2) compiler.
+// Zero-dependency HTML/CSS -> cf-og Mini-Flex Binary IR ("BOGF" v2) compiler.
 // Runs identically in Cloudflare Workers, Node, and Bun (no Node built-ins, no Resvg).
 
 export const MANIFEST_MAGIC = 0x46474f42; // "BOGF"
@@ -41,10 +41,185 @@ export const LIST_SEP = "\x1f";
 const textEncoder = new TextEncoder();
 
 // ---------------------------------------------------------------------------
+// Shared Types
+// ---------------------------------------------------------------------------
+
+export interface AtlasFontInfo {
+  font: string;
+  size: number;
+  weight?: number;
+  lineHeight: number;
+  letterSpacing?: number;
+}
+
+export interface FontSlotSpec {
+  font: string;
+  size: number;
+  weight?: number;
+  lineHeight?: number;
+  letterSpacing?: number;
+}
+
+export interface StyleSpec {
+  display?: "flex";
+  flexDirection?: "row" | "column";
+  flexWrap?: "nowrap" | "wrap";
+  gap?: number | string;
+  rowGap?: number | string;
+  columnGap?: number | string;
+  padding?: number | string;
+  paddingX?: number | string;
+  paddingHorizontal?: number | string;
+  paddingY?: number | string;
+  paddingVertical?: number | string;
+  paddingTop?: number | string;
+  paddingRight?: number | string;
+  paddingBottom?: number | string;
+  paddingLeft?: number | string;
+  alignItems?: "start" | "flex-start" | "center" | "end" | "flex-end" | "stretch";
+  justifyContent?: "start" | "flex-start" | "center" | "end" | "flex-end" | "space-between";
+  flexGrow?: number;
+  flexShrink?: number;
+  position?: "relative" | "absolute";
+  x?: number | string;
+  y?: number | string;
+  left?: number | string;
+  top?: number | string;
+  width?: number | string;
+  height?: number | string;
+  maxWidth?: number | string;
+  maxHeight?: number | string;
+  borderRadius?: number | string;
+  border?: string;
+  borderWidth?: number | string;
+  borderColor?: string;
+  backgroundColor?: string;
+  background?: string;
+  color?: string;
+  opacity?: number;
+  fontFamily?: string;
+  fontSize?: number | string;
+  fontWeight?: number | string;
+  lineHeight?: number | string;
+  letterSpacing?: number | string;
+  textAlign?: "left" | "center" | "right";
+  textTransform?: "none" | "uppercase";
+  textOverflow?: "clip" | "ellipsis";
+  WebkitLineClamp?: number;
+  [key: string]: unknown;
+}
+
+export interface ElementProps {
+  name?: string;
+  id?: string;
+  slot?: string;
+  kind?: string;
+  font?: string;
+  fontSlot?: string;
+  sprite?: string;
+  items?: string[];
+  static?: boolean;
+  style?: StyleSpec;
+  pillStyle?: StyleSpec;
+  sizeSteps?: Array<number | string | Partial<FontSlotSpec>>;
+  maxLines?: number;
+  ellipsis?: boolean;
+  uppercase?: boolean;
+  hideIfEmpty?: boolean;
+  baselineOffset?: number;
+  letterSpacingPx?: number;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+  _pillBgRgba?: number;
+  _pillFgRgba?: number;
+  _pillBorder?: { width: number; rgba: number };
+  _pillRadius?: number;
+  [key: string]: unknown;
+}
+
+export interface ElementNode {
+  type: string;
+  props: ElementProps;
+  children: Array<ElementNode | string>;
+}
+
+export type ChildInput = ElementNode | string | null | undefined | false;
+
+export interface RgbaImageInput {
+  width: number;
+  height: number;
+  data: Uint8Array | ArrayBuffer;
+}
+
+export type SlotValue = string | string[] | RgbaImageInput | number | null | undefined;
+export type SlotKind = "text" | "list" | "image";
+
+export interface RuntimeIRMeta {
+  width?: number;
+  height?: number;
+  bandHeight?: number;
+  fonts?: AtlasFontInfo[];
+  sprites?: Record<string, number>;
+}
+
+export interface CompileTreeOptions {
+  tree: ElementNode;
+  width: number;
+  height: number;
+  bandHeight?: number;
+  debugColor?: string;
+  fontNames?: string[];
+  fontSlotsSpec?: Record<string, FontSlotSpec>;
+  spriteIndexByName?: Map<string, number>;
+  fontCatalog?: AtlasFontInfo[] | null;
+  solidBg?: boolean;
+  inlineValues?: Record<string, SlotValue> | null;
+}
+
+export interface CompileTreeResult {
+  manifest: Uint8Array;
+  fontSlotList: AtlasFontInfo[];
+  slotNames: string[];
+  slotKinds: SlotKind[];
+  nodeIndexByName: Record<string, number>;
+  nodeCount: number;
+}
+
+export interface CompileHtmlRuntimeOptions {
+  meta?: RuntimeIRMeta;
+  width?: number;
+  height?: number;
+  bandHeight?: number;
+  debugColor?: string;
+  solidBg?: boolean;
+  debug?: boolean;
+  values?: Record<string, SlotValue>;
+}
+
+export interface CompileHtmlRuntimeResult {
+  manifest: Uint8Array;
+  payload: Uint8Array;
+  nodeCount: number;
+  slotCount: number;
+  width: number;
+  height: number;
+}
+
+export interface PxContext {
+  canvasW: number;
+  canvasH: number;
+  refSize?: number;
+}
+
+// ---------------------------------------------------------------------------
 // Color, Gradient & CSS Value Parsers
 // ---------------------------------------------------------------------------
 
-const NAMED_COLORS = {
+const NAMED_COLORS: Record<string, [number, number, number, number]> = {
   transparent: [0, 0, 0, 0],
   black: [0, 0, 0, 255],
   white: [255, 255, 255, 255],
@@ -57,7 +232,7 @@ const NAMED_COLORS = {
   slate: [100, 116, 139, 255],
 };
 
-function packRgba(r, g, b, a) {
+function packRgba(r: number, g: number, b: number, a: number): number {
   return (
     ((Math.max(0, Math.min(255, Math.round(r))) | 0) |
       ((Math.max(0, Math.min(255, Math.round(g))) | 0) << 8) |
@@ -67,26 +242,26 @@ function packRgba(r, g, b, a) {
   );
 }
 
-export function parseColorRgba(input) {
+export function parseColorRgba(input: string | number | number[] | null | undefined): number {
   if (input == null) return 0;
   if (typeof input === "number") return input >>> 0;
   if (Array.isArray(input)) {
-    const [r, g, b, a = 255] = input;
+    const [r = 0, g = 0, b = 0, a = 255] = input;
     return packRgba(r, g, b, a > 1 ? a : Math.round(a * 255));
   }
   const s = String(input).trim().toLowerCase();
   if (!s || s === "none") return 0;
-  if (NAMED_COLORS[s]) {
-    const [r, g, b, a] = NAMED_COLORS[s];
-    return packRgba(r, g, b, a);
+  const named = NAMED_COLORS[s];
+  if (named) {
+    return packRgba(named[0], named[1], named[2], named[3]);
   }
   if (s.startsWith("#")) {
     const h = s.slice(1);
     if (h.length === 3) {
       return packRgba(
-        parseInt(h[0] + h[0], 16),
-        parseInt(h[1] + h[1], 16),
-        parseInt(h[2] + h[2], 16),
+        parseInt(h[0]! + h[0]!, 16),
+        parseInt(h[1]! + h[1]!, 16),
+        parseInt(h[2]! + h[2]!, 16),
         255,
       );
     }
@@ -109,7 +284,7 @@ export function parseColorRgba(input) {
   }
   const m = s.match(/^rgba?\(([^)]+)\)$/);
   if (m) {
-    const parts = m[1].split(/[,\s/]+/).filter(Boolean).map(Number);
+    const parts = m[1]!.split(/[,\s/]+/).filter(Boolean).map(Number);
     const r = parts[0] ?? 0;
     const g = parts[1] ?? 0;
     const b = parts[2] ?? 0;
@@ -119,30 +294,37 @@ export function parseColorRgba(input) {
   throw new Error(`Unsupported color value: "${input}"`);
 }
 
-export function parseLinearGradient(val) {
+export interface LinearGradient {
+  angle: number;
+  c0: number;
+  c1: number;
+}
+
+export function parseLinearGradient(val: unknown): LinearGradient | null {
   if (!val) return null;
   const s = String(val).trim();
   const m = s.match(/linear-gradient\(([\s\S]+)\)/i);
   if (!m) return null;
+  const body = m[1]!;
   // Split top-level commas (preserve rgba(...))
-  const parts = [];
+  const parts: string[] = [];
   let depth = 0;
   let start = 0;
-  for (let i = 0; i < m[1].length; i++) {
-    const ch = m[1][i];
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
     if (ch === "(") depth++;
     else if (ch === ")") depth--;
     else if (ch === "," && depth === 0) {
-      parts.push(m[1].slice(start, i).trim());
+      parts.push(body.slice(start, i).trim());
       start = i + 1;
     }
   }
-  parts.push(m[1].slice(start).trim());
+  parts.push(body.slice(start).trim());
   if (parts.length < 2) return null;
 
   let angle = 180;
   let colorStartIdx = 0;
-  const first = parts[0].toLowerCase();
+  const first = parts[0]!.toLowerCase();
   if (first.endsWith("deg")) {
     angle = Math.round(parseFloat(first));
     colorStartIdx = 1;
@@ -160,15 +342,15 @@ export function parseLinearGradient(val) {
   }
   const colorParts = parts.slice(colorStartIdx);
   if (colorParts.length < 2) return null;
-  const stripStop = (c) => c.replace(/\s+[0-9.]+(%|px)\s*$/i, "").trim();
+  const stripStop = (c: string) => c.replace(/\s+[0-9.]+(%|px)\s*$/i, "").trim();
   return {
     angle,
-    c0: parseColorRgba(stripStop(colorParts[0])),
-    c1: parseColorRgba(stripStop(colorParts[colorParts.length - 1])),
+    c0: parseColorRgba(stripStop(colorParts[0]!)),
+    c1: parseColorRgba(stripStop(colorParts[colorParts.length - 1]!)),
   };
 }
 
-export function parsePx(val, fallback = 0, ctx = null) {
+export function parsePx(val: unknown, fallback = 0, ctx: PxContext | null = null): number {
   if (val == null) return fallback;
   if (typeof val === "number") return val;
   const s = String(val).trim().toLowerCase();
@@ -192,23 +374,33 @@ export function parsePx(val, fallback = 0, ctx = null) {
   return Number.isFinite(n) ? n : fallback;
 }
 
-export function parsePadding(style = {}, ctx = null) {
+export interface Padding {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export function parsePadding(style: StyleSpec = {}, ctx: PxContext | null = null): Padding {
   let top = 0, right = 0, bottom = 0, left = 0;
   if (style.padding != null) {
     const parts =
       typeof style.padding === "number"
         ? [style.padding]
         : String(style.padding).trim().split(/\s+/).map((p) => parsePx(p, 0, ctx));
-    if (parts.length === 1) top = right = bottom = left = parts[0];
+    if (parts.length === 1) top = right = bottom = left = parts[0]!;
     else if (parts.length === 2) {
-      top = bottom = parts[0];
-      right = left = parts[1];
+      top = bottom = parts[0]!;
+      right = left = parts[1]!;
     } else if (parts.length === 3) {
-      top = parts[0];
-      right = left = parts[1];
-      bottom = parts[2];
+      top = parts[0]!;
+      right = left = parts[1]!;
+      bottom = parts[2]!;
     } else if (parts.length >= 4) {
-      [top, right, bottom, left] = parts;
+      top = parts[0]!;
+      right = parts[1]!;
+      bottom = parts[2]!;
+      left = parts[3]!;
     }
   }
   if (style.paddingX != null || style.paddingHorizontal != null) {
@@ -231,15 +423,15 @@ export function parsePadding(style = {}, ctx = null) {
   };
 }
 
-export function parseBorder(style = {}) {
+export function parseBorder(style: StyleSpec = {}): { width: number; rgba: number } {
   let width = 0;
-  let color = style.borderColor ?? null;
+  let color: string | null = style.borderColor ?? null;
   if (style.border != null) {
     const s = String(style.border).trim();
     const wm = s.match(/([0-9.]+)px/);
-    if (wm) width = parseFloat(wm[1]);
+    if (wm) width = parseFloat(wm[1]!);
     const cm = s.match(/(#[0-9a-fA-F]{3,8}|rgba?\([^)]+\)|white|black|red|blue|green|gray|grey|orange|slate)/i);
-    if (cm && !color) color = cm[1];
+    if (cm && !color) color = cm[1]!;
   }
   if (style.borderWidth != null) width = parsePx(style.borderWidth, width);
   return {
@@ -248,7 +440,7 @@ export function parseBorder(style = {}) {
   };
 }
 
-export function parseAlign(val) {
+export function parseAlign(val: unknown): number {
   switch (String(val ?? "start").toLowerCase()) {
     case "center":
       return 1;
@@ -263,7 +455,7 @@ export function parseAlign(val) {
   }
 }
 
-export function parseJustify(val) {
+export function parseJustify(val: unknown): number {
   switch (String(val ?? "start").toLowerCase()) {
     case "center":
       return 1;
@@ -281,30 +473,36 @@ export function parseJustify(val) {
 // Declarative / JSX-compatible Element Helpers
 // ---------------------------------------------------------------------------
 
-export function h(type, props = {}, ...children) {
-  const flat = children.flat(Infinity).filter((c) => c != null && c !== false);
+export function h(
+  type: string,
+  props: ElementProps = {},
+  ...children: Array<ChildInput | Array<ElementNode | string>>
+): ElementNode {
+  const flat = children.flat(Infinity).filter((c): c is ElementNode | string => c != null && c !== false);
   return { type, props: props ?? {}, children: flat };
 }
 
-export const Box = (props = {}, ...children) => h("box", props, ...children);
-export const Text = (props = {}, ...children) => h("text", props, ...children);
-export const PillList = (props = {}) => h("pill-list", props);
-export const Image = (props = {}) => h("image", props);
-export const Slot = (props = {}) => h("slot", props);
+export const Box = (props: ElementProps = {}, ...children: ChildInput[]): ElementNode =>
+  h("box", props, ...children);
+export const Text = (props: ElementProps = {}, ...children: ChildInput[]): ElementNode =>
+  h("text", props, ...children);
+export const PillList = (props: ElementProps = {}): ElementNode => h("pill-list", props);
+export const Image = (props: ElementProps = {}): ElementNode => h("image", props);
+export const Slot = (props: ElementProps = {}): ElementNode => h("slot", props);
 
 // ---------------------------------------------------------------------------
 // Zero-Dependency HTML + Inline CSS Parser
 // ---------------------------------------------------------------------------
 
-function camelCaseCss(prop) {
+function camelCaseCss(prop: string): string {
   return prop
     .trim()
     .toLowerCase()
-    .replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+    .replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
 }
 
-export function parseInlineStyle(styleStr) {
-  const style = {};
+export function parseInlineStyle(styleStr: string): StyleSpec {
+  const style: StyleSpec = {};
   if (!styleStr) return style;
   for (const decl of String(styleStr).split(";")) {
     const idx = decl.indexOf(":");
@@ -316,23 +514,23 @@ export function parseInlineStyle(styleStr) {
   return style;
 }
 
-function decodeHtmlEntities(str) {
+function decodeHtmlEntities(str: string): string {
   return str
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&#39;|&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, n) => String.fromCodePoint(parseInt(n, 16)));
+    .replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, n: string) => String.fromCodePoint(parseInt(n, 16)));
 }
 
 const VOID_TAGS = new Set(["img", "slot", "br", "hr", "input", "meta", "link"]);
 
-function findTagEnd(src, start) {
-  let quote = null;
+function findTagEnd(src: string, start: number): number {
+  let quote: string | null = null;
   for (let i = start + 1; i < src.length; i++) {
-    const ch = src[i];
+    const ch = src[i]!;
     if (quote) {
       if (ch === quote) quote = null;
     } else if (ch === '"' || ch === "'") {
@@ -344,24 +542,24 @@ function findTagEnd(src, start) {
   return -1;
 }
 
-export function parseTemplateHtml(html) {
+export function parseTemplateHtml(html: string): { tree: ElementNode; staticSvgs: string[] } {
   const src = String(html).replace(/<!--[\s\S]*?-->/g, "");
-  const root = { type: "root", props: {}, children: [] };
-  const stack = [root];
-  const staticSvgs = [];
+  const root: ElementNode = { type: "root", props: {}, children: [] };
+  const stack: ElementNode[] = [root];
+  const staticSvgs: string[] = [];
 
   let i = 0;
   while (i < src.length) {
     const lt = src.indexOf("<", i);
     if (lt < 0) {
       const text = decodeHtmlEntities(src.slice(i));
-      if (text.trim()) stack[stack.length - 1].children.push(text.trim());
+      if (text.trim()) stack[stack.length - 1]!.children.push(text.trim());
       break;
     }
     if (lt > i) {
       const raw = src.slice(i, lt);
       const text = decodeHtmlEntities(raw);
-      if (text.trim()) stack[stack.length - 1].children.push(text.trim());
+      if (text.trim()) stack[stack.length - 1]!.children.push(text.trim());
     }
 
     // Raw <svg ...>...</svg> block captured verbatim for build-time static chrome rasterization
@@ -392,24 +590,24 @@ export function parseTemplateHtml(html) {
       i = gt + 1;
       continue;
     }
-    const tag = spMatch[1].toLowerCase();
+    const tag = spMatch[1]!.toLowerCase();
     if (tag === "br") {
-      stack[stack.length - 1].children.push("\n");
+      stack[stack.length - 1]!.children.push("\n");
       i = gt + 1;
       continue;
     }
     const attrStr = tagBody.slice(tag.length);
-    const props = {};
+    const props: ElementProps = {};
     const attrRe = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
-    let m;
+    let m: RegExpExecArray | null;
     while ((m = attrRe.exec(attrStr))) {
-      const k = m[1];
-      const v = m[2] ?? m[3] ?? m[4] ?? true;
+      const k = m[1]!;
+      const v: string | boolean = m[2] ?? m[3] ?? m[4] ?? true;
       if (k === "style" && typeof v === "string") props.style = parseInlineStyle(v);
-      else if (k === "data-slot") props.slot = v;
-      else if (k === "data-name" || k === "name") props.name = v;
-      else if (k === "data-kind") props.kind = v;
-      else if (k === "data-sprite") props.sprite = v;
+      else if (k === "data-slot" && typeof v === "string") props.slot = v;
+      else if ((k === "data-name" || k === "name") && typeof v === "string") props.name = v;
+      else if (k === "data-kind" && typeof v === "string") props.kind = v;
+      else if (k === "data-sprite" && typeof v === "string") props.sprite = v;
       else if (k === "data-items" && typeof v === "string") {
         props.items = v.split(",").map((s) => s.trim()).filter(Boolean);
       } else if (k === "data-static") props.static = true;
@@ -438,12 +636,12 @@ export function parseTemplateHtml(html) {
           ? "image"
           : tag === "slot"
             ? props.kind ?? "text"
-            : tag === "span" || tag === "p" || tag === "h1" || tag === "h2" || tag === "h3" || tag === "text" || tag === "div" && false
+            : tag === "span" || tag === "p" || tag === "h1" || tag === "h2" || tag === "h3" || tag === "text"
               ? "text"
               : "box";
 
-    const node = { type: nodeType, props, children: [] };
-    stack[stack.length - 1].children.push(node);
+    const node: ElementNode = { type: nodeType, props, children: [] };
+    stack[stack.length - 1]!.children.push(node);
     if (!selfClose && !VOID_TAGS.has(tag)) {
       stack.push(node);
     }
@@ -451,7 +649,7 @@ export function parseTemplateHtml(html) {
   }
 
   // Promote <div> elements that contain ONLY text strings (no child elements) to "text" nodes
-  const normalize = (node) => {
+  const normalize = (node: ElementNode | string): ElementNode | string => {
     if (!node || typeof node !== "object") return node;
     node.children = node.children.map(normalize);
     if (
@@ -467,8 +665,12 @@ export function parseTemplateHtml(html) {
 
   for (const ch of root.children) normalize(ch);
 
+  const first = root.children[0];
   return {
-    tree: root.children.length === 1 ? root.children[0] : h("box", {}, ...root.children),
+    tree:
+      root.children.length === 1 && first && typeof first === "object"
+        ? first
+        : h("box", {}, ...root.children),
     staticSvgs,
   };
 }
@@ -477,16 +679,23 @@ export function parseTemplateHtml(html) {
 // Pre-baked Font Slot Matcher (for runtime dynamic HTML mode)
 // ---------------------------------------------------------------------------
 
-function matchPrebakedFont(fontCatalog, requestedFamily, requestedSize, requestedWeight) {
-  if (!fontCatalog || fontCatalog.length === 0) return 0;
-  const fam = requestedFamily ? String(requestedFamily).trim().replace(/^['"]|['"]$/g, "").toLowerCase() : "";
-  const reqSize = Number.isFinite(requestedSize) && requestedSize > 0 ? requestedSize : 20;
-  const reqWeight = Number.isFinite(requestedWeight) ? requestedWeight : 400;
+function matchPrebakedFont(
+  fontCatalog: AtlasFontInfo[],
+  requestedFamily: string | undefined,
+  requestedSize: number | undefined,
+  requestedWeight: number | undefined,
+): number {
+  if (fontCatalog.length === 0) return 0;
+  const fam = requestedFamily
+    ? String(requestedFamily).trim().replace(/^['"]|['"]$/g, "").toLowerCase()
+    : "";
+  const reqSize = requestedSize !== undefined && Number.isFinite(requestedSize) && requestedSize > 0 ? requestedSize : 20;
+  const reqWeight = requestedWeight !== undefined && Number.isFinite(requestedWeight) ? requestedWeight : 400;
 
   let bestIdx = 0;
   let bestScore = Infinity;
   for (let i = 0; i < fontCatalog.length; i++) {
-    const f = fontCatalog[i];
+    const f = fontCatalog[i]!;
     const fName = String(f.font ?? "").toLowerCase();
     const famPenalty = fam && fName && !fName.includes(fam) && !fam.includes(fName) ? 1000 : 0;
     const sizePenalty = Math.abs((f.size ?? 20) - reqSize) * 10;
@@ -504,8 +713,63 @@ function matchPrebakedFont(fontCatalog, requestedFamily, requestedSize, requeste
 // Tree -> Flat BFS Mini-Flex Binary IR ("BOGF" v2)
 // ---------------------------------------------------------------------------
 
-function normalizeFontKey(font, size, weight, lineHeight, letterSpacing) {
+function normalizeFontKey(
+  font: string,
+  size: number,
+  weight: number | undefined,
+  lineHeight: number,
+  letterSpacing: number | undefined,
+): string {
   return `${font}|${Math.round(size)}|${Math.round(weight ?? 400)}|${Math.round(lineHeight)}|${(letterSpacing ?? 0).toFixed(4)}`;
+}
+
+interface IRNode {
+  kind: number;
+  flags: number;
+  xflags: number;
+  maxLines: number;
+  alignItems: number;
+  justifyContent: number;
+  textAlign: number;
+  flexGrow: number;
+  slotIdx: number;
+  firstChild: number;
+  childCount: number;
+  fontSlot: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  maxWidth: number;
+  maxHeight: number;
+  padTop: number;
+  padRight: number;
+  padBottom: number;
+  padLeft: number;
+  gapMain: number;
+  gapCross: number;
+  borderWidth: number;
+  borderRadius: number;
+  fgRgba: number;
+  bgRgba: number;
+  borderRgba: number;
+  opacity: number;
+  altFont1: number;
+  altFont2: number;
+  spriteIdx: number;
+  lsQ8: number;
+  baseOff: number;
+  staticStrOff: number;
+  staticStrLen: number;
+}
+
+interface QueueItem {
+  el: ElementNode;
+  inheritedColor: string;
+  inheritedFont: string;
+  parentW: number;
+  parentH: number;
+  parentIsCol: boolean;
 }
 
 /**
@@ -521,17 +785,17 @@ export function compileTreeToIR({
   debugColor = "#c8431a",
   fontNames = [],
   fontSlotsSpec = {},
-  spriteIndexByName = new Map(),
-  fontCatalog = null, // When provided, runtime mode matches existing atlas slots!
+  spriteIndexByName = new Map<string, number>(),
+  fontCatalog = null,
   solidBg = false,
-  inlineValues = null, // Optional map of dynamic slot values / pill lists / RGBA images
-}) {
+  inlineValues = null,
+}: CompileTreeOptions): CompileTreeResult {
   const isRuntime = Array.isArray(fontCatalog) && fontCatalog.length > 0;
-  const fontSlotList = isRuntime ? fontCatalog : [];
-  const fontSlotIndexByKey = new Map();
-  const fontSlotIndexByName = {};
+  const fontSlotList: AtlasFontInfo[] = isRuntime ? fontCatalog : [];
+  const fontSlotIndexByKey = new Map<string, number>();
+  const fontSlotIndexByName: Record<string, number> = {};
 
-  const registerFontSlot = (cfg, explicitName) => {
+  const registerFontSlot = (cfg: FontSlotSpec, explicitName?: string): number => {
     if (isRuntime) {
       return matchPrebakedFont(fontCatalog, cfg.font, cfg.size, cfg.weight);
     }
@@ -564,15 +828,16 @@ export function compileTreeToIR({
     }
   }
 
-  const slotNames = [];
-  const slotKinds = [];
-  const slotIndexByName = new Map();
-  const nodeIndexByName = {};
-  const staticStrings = [];
+  const slotNames: string[] = [];
+  const slotKinds: SlotKind[] = [];
+  const slotIndexByName = new Map<string, number>();
+  const nodeIndexByName: Record<string, number> = {};
+  const staticStrings: Uint8Array[] = [];
   let staticStrLen = 0;
 
-  const ensureSlot = (name, kind) => {
-    if (slotIndexByName.has(name)) return slotIndexByName.get(name);
+  const ensureSlot = (name: string, kind: SlotKind): number => {
+    const existing = slotIndexByName.get(name);
+    if (existing !== undefined) return existing;
     const idx = slotNames.length;
     slotNames.push(name);
     slotKinds.push(kind);
@@ -580,7 +845,7 @@ export function compileTreeToIR({
     return idx;
   };
 
-  const addStaticString = (str) => {
+  const addStaticString = (str: unknown): { off: number; len: number } => {
     const bytes = textEncoder.encode(String(str));
     const off = staticStrLen;
     staticStrings.push(bytes);
@@ -588,16 +853,17 @@ export function compileTreeToIR({
     return { off, len: bytes.length };
   };
 
-  const resolveNodeFont = (el, style, inheritedFont) => {
+  const resolveNodeFont = (el: ElementNode, style: StyleSpec, inheritedFont: string): number => {
     const explicitSlot = el.props?.fontSlot ?? el.props?.font;
     if (explicitSlot && fontSlotIndexByName[explicitSlot] !== undefined) {
-      return fontSlotIndexByName[explicitSlot];
+      return fontSlotIndexByName[explicitSlot]!;
     }
     const rawFam = style.fontFamily ? String(style.fontFamily).replace(/^['"]|['"]$/g, "").trim() : "";
-    const fontName =
-      isRuntime
-        ? (rawFam || inheritedFont)
-        : (rawFam && fontNames.includes(rawFam) ? rawFam : inheritedFont);
+    const fontName = isRuntime
+      ? rawFam || inheritedFont
+      : rawFam && fontNames.includes(rawFam)
+        ? rawFam
+        : inheritedFont;
     const size = parsePx(style.fontSize, 20);
     const weight = style.fontWeight != null ? Number(style.fontWeight) : undefined;
     const lhRaw = style.lineHeight;
@@ -621,23 +887,32 @@ export function compileTreeToIR({
   let manifestFlags = solidBg ? MFLAG_SOLID_BG : 0;
 
   // BFS flatten so parent < child AND direct children are contiguous [first_child .. first_child + child_count)
-  const nodes = [];
-  const queue = [{ el: tree, inheritedColor: "#181615", inheritedFont: defaultFont, parentW: width, parentH: height, parentIsCol: false }];
+  const nodes: Array<IRNode | null> = [];
+  const queue: QueueItem[] = [
+    {
+      el: tree,
+      inheritedColor: "#181615",
+      inheritedFont: defaultFont,
+      parentW: width,
+      parentH: height,
+      parentIsCol: false,
+    },
+  ];
   nodes.push(null);
 
   let head = 0;
   while (head < queue.length) {
-    const item = queue[head];
+    const item = queue[head]!;
     const ni = head++;
     const el = item.el;
     const props = el.props ?? {};
     const style = props.style ?? {};
-    const ctxW = { canvasW: width, canvasH: height, refSize: item.parentW };
-    const ctxH = { canvasW: width, canvasH: height, refSize: item.parentH };
+    const ctxW: PxContext = { canvasW: width, canvasH: height, refSize: item.parentW };
+    const ctxH: PxContext = { canvasW: width, canvasH: height, refSize: item.parentH };
 
     const nodeName = props.name ?? props.id ?? null;
     if (nodeName && !props.slot) nodeIndexByName[nodeName] = ni;
-    if (props.slot && !nodeIndexByName[props.slot]) nodeIndexByName[props.slot] = ni;
+    if (props.slot && nodeIndexByName[props.slot] === undefined) nodeIndexByName[props.slot] = ni;
 
     const kindStr = el.type;
     let kind = NODE_BOX;
@@ -667,7 +942,7 @@ export function compileTreeToIR({
     const bgRaw = style.backgroundColor ?? style.background ?? null;
     const rootGrad = ni === 0 && solidBg ? parseLinearGradient(bgRaw) : null;
     let bgRgba = 0;
-    let effFgRgbaOverride = null;
+    let effFgRgbaOverride: number | null = null;
     let rootGradAngle = 0;
     if (rootGrad) {
       manifestFlags |= MFLAG_ROOT_GRAD;
@@ -677,11 +952,11 @@ export function compileTreeToIR({
       flags |= FLAG_HAS_BG;
     } else if (bgRaw && !String(bgRaw).includes("gradient")) {
       bgRgba = parseColorRgba(bgRaw);
-      if ((bgRgba >>> 24) > 0) flags |= FLAG_HAS_BG;
+      if (bgRgba >>> 24 > 0) flags |= FLAG_HAS_BG;
     }
 
     const border = parseBorder(style);
-    if (border.width > 0 && (border.rgba >>> 24) > 0) flags |= FLAG_HAS_BORDER;
+    if (border.width > 0 && border.rgba >>> 24 > 0) flags |= FLAG_HAS_BORDER;
 
     const pad = parsePadding(style, ctxW);
     const gapVal = parsePx(style.gap, 0, ctxW);
@@ -702,7 +977,7 @@ export function compileTreeToIR({
     let altFont2 = NONE_U8;
     let spriteIdx = NONE_U8;
     let lsQ8 = 0;
-    let baseOff = rootGrad ? rootGradAngle : Math.round(parsePx(props.baselineOffset, 0));
+    const baseOff = rootGrad ? rootGradAngle : Math.round(parsePx(props.baselineOffset, 0));
 
     if (props.letterSpacingPx != null) {
       lsQ8 = Math.round(Number(props.letterSpacingPx) * 256);
@@ -733,10 +1008,16 @@ export function compileTreeToIR({
       }
       if (Array.isArray(props.sizeSteps) && props.sizeSteps.length > 0) {
         xflags |= XFLAG_WIDTH_STEP;
-        const baseCfg = fontSlotList[fontSlot] ?? { font: defaultFont, size: 20, weight: 400, lineHeight: 24, letterSpacing: 0 };
-        const resolveStep = (step) => {
+        const baseCfg = fontSlotList[fontSlot] ?? {
+          font: defaultFont,
+          size: 20,
+          weight: 400,
+          lineHeight: 24,
+          letterSpacing: 0,
+        };
+        const resolveStep = (step: number | string | Partial<FontSlotSpec> | undefined): number => {
           if (typeof step === "string" && fontSlotIndexByName[step] !== undefined) {
-            return fontSlotIndexByName[step];
+            return fontSlotIndexByName[step]!;
           }
           if (typeof step === "number") {
             const ratio = step / (baseCfg.size || 20);
@@ -750,7 +1031,7 @@ export function compileTreeToIR({
           }
           if (step && typeof step === "object") {
             if (step.font && fontSlotIndexByName[step.font] !== undefined) {
-              return fontSlotIndexByName[step.font];
+              return fontSlotIndexByName[step.font]!;
             }
             return registerFontSlot({ ...baseCfg, ...step });
           }
@@ -775,10 +1056,13 @@ export function compileTreeToIR({
         const pbd = parseBorder(ps);
         const ppad = parsePadding(ps, ctxW);
         const pfg = ps.color ? parseColorRgba(ps.color) : parseColorRgba(fgColor);
-        const pRadius = Math.max(0, Math.min(255, Math.round(parsePx(ps.borderRadius, parsePx(style.borderRadius, 0)))));
+        const pRadius = Math.max(
+          0,
+          Math.min(255, Math.round(parsePx(ps.borderRadius, parsePx(style.borderRadius, 0)))),
+        );
         let pFlags = flags;
-        if ((pbg >>> 24) > 0) pFlags |= FLAG_HAS_BG;
-        if (pbd.width > 0 && (pbd.rgba >>> 24) > 0) pFlags |= FLAG_HAS_BORDER;
+        if (pbg >>> 24 > 0) pFlags |= FLAG_HAS_BG;
+        if (pbd.width > 0 && pbd.rgba >>> 24 > 0) pFlags |= FLAG_HAS_BORDER;
         flags = pFlags;
         Object.assign(pad, ppad);
         props._pillBgRgba = pbg;
@@ -792,7 +1076,7 @@ export function compileTreeToIR({
         slotIdx = ensureSlot(slotName, "image");
       }
       if (props.sprite != null && spriteIndexByName.has(props.sprite)) {
-        spriteIdx = spriteIndexByName.get(props.sprite);
+        spriteIdx = spriteIndexByName.get(props.sprite)!;
       }
     }
 
@@ -802,21 +1086,30 @@ export function compileTreeToIR({
     const maxH = Math.round(parsePx(style.maxHeight ?? props.maxHeight, 0, ctxH));
     // Match CSS wrapping behavior: in runtime HTML mode, unconstrained text/pill-lists
     // inside a parent with known inner width wrap to parentW instead of overflowing.
-    if (isRuntime && (kind === NODE_TEXT || kind === NODE_PILL_LIST) && nodeW === 0 && maxW === 0 && item.parentW > 0 && item.parentIsCol) {
+    if (
+      isRuntime &&
+      (kind === NODE_TEXT || kind === NODE_PILL_LIST) &&
+      nodeW === 0 &&
+      maxW === 0 &&
+      item.parentW > 0 &&
+      item.parentIsCol
+    ) {
       maxW = Math.round(item.parentW);
     }
 
     let firstChild = NONE_U16;
     let childCount = 0;
     if (kind === NODE_BOX) {
-      const elemKids = (el.children ?? []).filter((c) => c && typeof c === "object");
+      const elemKids = (el.children ?? []).filter(
+        (c): c is ElementNode => c != null && typeof c === "object",
+      );
       if (elemKids.length > 0) {
         firstChild = queue.length;
         childCount = elemKids.length;
-        let innerW = (nodeW > 0 ? nodeW : item.parentW) - pad.left - pad.right;
+        const innerW = (nodeW > 0 ? nodeW : item.parentW) - pad.left - pad.right;
         const innerH = (nodeH > 0 ? nodeH : item.parentH) - pad.top - pad.bottom;
         // In a non-wrapping row in runtime HTML mode, give flexGrow children the remaining width
-        // after subtracting explicit-width siblings & gaps so they never push siblings off-screen!
+        // after subtracting explicit-width siblings & gaps so they never push siblings off-screen.
         let growKidW = 0;
         if (isRuntime && isRow && !(flags & FLAG_FLEX_WRAP)) {
           let fixedSum = 0;
@@ -825,7 +1118,13 @@ export function compileTreeToIR({
             const ks = kid.props?.style ?? {};
             if (String(ks.position ?? "").toLowerCase() === "absolute") continue;
             const kg = Number(ks.flexGrow ?? 0);
-            const kw = Math.round(parsePx(ks.width ?? kid.props?.width, 0, { canvasW: width, canvasH: height, refSize: innerW }));
+            const kw = Math.round(
+              parsePx(ks.width ?? kid.props?.width, 0, {
+                canvasW: width,
+                canvasH: height,
+                refSize: innerW,
+              }),
+            );
             if (kg > 0) growSum += kg;
             else if (kw > 0) fixedSum += kw;
           }
@@ -922,7 +1221,7 @@ export function compileTreeToIR({
   const nodeBuf = new Uint8Array(nodes.length * NODE_STRIDE);
   const ndv = new DataView(nodeBuf.buffer);
   for (let i = 0; i < nodes.length; i++) {
-    const n = nodes[i];
+    const n = nodes[i]!;
     const o = i * NODE_STRIDE;
     nodeBuf[o] = n.kind;
     nodeBuf[o + 1] = n.flags;
@@ -989,19 +1288,22 @@ export function compileTreeToIR({
  * Compile an arbitrary per-request HTML/CSS string directly into `BOGF` v2 IR + `BOGP` payload.
  * Runs in ~0.1–0.3 ms with zero Resvg / Yoga / Node built-in dependencies.
  */
-export function compileHtmlToRuntimeIR(html, {
-  meta,
-  width = meta?.width ?? 1200,
-  height = meta?.height ?? 630,
-  bandHeight = meta?.bandHeight ?? 16,
-  debugColor = "#38bdf8",
-  solidBg = true,
-  debug = false,
-  values = {},
-} = {}) {
+export function compileHtmlToRuntimeIR(
+  html: string,
+  {
+    meta,
+    width = meta?.width ?? 1200,
+    height = meta?.height ?? 630,
+    bandHeight = meta?.bandHeight ?? 16,
+    debugColor = "#38bdf8",
+    solidBg = true,
+    debug = false,
+    values = {},
+  }: CompileHtmlRuntimeOptions = {},
+): CompileHtmlRuntimeResult {
   const { tree } = parseTemplateHtml(html);
-  const spriteIndexByName = new Map(Object.entries(meta?.sprites ?? {}));
-  const inlineValues = { ...values };
+  const spriteIndexByName = new Map<string, number>(Object.entries(meta?.sprites ?? {}));
+  const inlineValues: Record<string, SlotValue> = { ...values };
 
   const ir = compileTreeToIR({
     tree,
@@ -1016,16 +1318,16 @@ export function compileHtmlToRuntimeIR(html, {
   });
 
   // Encode only the dynamic slots referenced by the HTML (pill lists / inline RGBA images / sprites)
-  const slots = [];
+  const slots: Array<{ kind: number; bytes: Uint8Array | null }> = [];
   let totalPayload = PAYLOAD_HDR_SIZE;
   for (let i = 0; i < ir.slotNames.length; i++) {
-    const name = ir.slotNames[i];
+    const name = ir.slotNames[i]!;
     const kindHint = ir.slotKinds[i];
     const raw = inlineValues[name];
     if (raw == null) {
       slots.push({ kind: PSLOT_TEXT, bytes: null });
       totalPayload += 5;
-    } else if (kindHint === "image" && typeof raw === "object" && raw.data) {
+    } else if (kindHint === "image" && typeof raw === "object" && "data" in raw && raw.data) {
       const px = raw.data instanceof Uint8Array ? raw.data : new Uint8Array(raw.data);
       const buf = new Uint8Array(4 + px.length);
       const dv = new DataView(buf.buffer);
@@ -1064,7 +1366,7 @@ export function compileHtmlToRuntimeIR(html, {
     payload[pos] = s.kind;
     const len = s.bytes ? s.bytes.length : 0;
     pdv.setUint32(pos + 1, len, true);
-    if (len > 0) payload.set(s.bytes, pos + 5);
+    if (len > 0 && s.bytes) payload.set(s.bytes, pos + 5);
     pos += 5 + len;
   }
 
