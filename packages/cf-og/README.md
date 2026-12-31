@@ -108,7 +108,7 @@ export default {
 };
 ```
 
-When `fontSlots` is omitted, `cf-og/vite` generates slots at `16`, `20`, `24`, `32`, `44`, and `60px` per font family. Pass `config: "./og.config.mjs"` or `template: { ... }` to also export `compiled` and `templateRenderer`. See [examples/vite/](./examples/vite/) for a complete starter template.
+When `fontSlots` is omitted, `cf-og/vite` generates slots at `16`, `20`, `24`, `32`, `44`, and `60px` per font family. Add `/// <reference types="cf-og/vite/client" />` to your `env.d.ts` for `virtual:cf-og` TypeScript types. Pass `config: "./og.config.mjs"` or `template: { ... }` to also export `compiled` and `templateRenderer`. See [examples/vite/](./examples/vite/) for a complete starter template.
 
 ### Optional: Compiled template fast path (`template.bin`)
 
