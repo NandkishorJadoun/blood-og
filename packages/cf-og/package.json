@@ -60,11 +60,11 @@
   "scripts": {
     "build:ts": "tsdown",
     "dev": "tsdown --watch",
-    "build:wasm": "cd ../../core && PATH=\"/usr/lib/llvm-19/bin:$PATH\" ~/.blood/bin/blood build cf_og --target wasm32-unknown-unknown --emit cdylib --release -o ../packages/cf-og/dist/cf_og.wasm",
+    "build:wasm": "mkdir -p dist && cd ../../core && PATH=\"/usr/lib/llvm-19/bin:$PATH\" ~/.blood/bin/blood build cf_og --target wasm32-unknown-unknown --emit cdylib --release -o ../packages/cf-og/dist/cf_og.wasm",
     "build": "pnpm run build:ts && pnpm run build:wasm",
     "typecheck": "tsc -p tsconfig.build.json --noEmit",
     "test": "vitest run",
-    "prepublishOnly": "pnpm run typecheck && pnpm run build"
+    "prepublishOnly": "pnpm run typecheck && pnpm run build && pnpm exec publint"
   },
   "optionalDependencies": {
     "@resvg/resvg-wasm": "^2.6.2"

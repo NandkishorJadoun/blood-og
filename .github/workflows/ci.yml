@@ -50,5 +50,8 @@ jobs:
           cd ..
           pnpm run build:wasm
 
+      - name: Run publint
+        run: pnpm run publint
+
       - name: Run unit tests
         run: pnpm run test

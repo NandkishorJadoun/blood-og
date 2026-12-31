@@ -14,7 +14,6 @@ export default defineConfig({
   fixedExtension: false,
   target: 'es2024',
   platform: 'neutral',
-  publint: true,
   deps: {
     neverBundle: ['@resvg/resvg-wasm', /^node:/],
   },
