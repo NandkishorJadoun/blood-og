@@ -73,6 +73,10 @@ const XFLAG_HIDE_FALSY: u32 = 16u32
 
 // Payload flags & slot kinds
 const PAYLOAD_DEBUG: u8 = 1u8
+
+// Manifest header flags (u32 at offset 28)
+const MFLAG_SOLID_BG: u32 = 1u32
+const MFLAG_ROOT_GRAD: u32 = 2u32
 const PSLOT_TEXT: u8 = 0u8
 const PSLOT_LIST: u8 = 1u8
 const PSLOT_RGBA: u8 = 2u8
@@ -1125,13 +1129,20 @@ fn mark_dirty_bands(
 // ---------------------------------------------------------------------------
 
 @overflow(wrap)
+fn bit_rev8(v: u32) -> u32 {
+    let x = ((v & 0xF0u32) >> 4u32) | ((v & 0x0Fu32) << 4u32)
+    let x = ((x & 0xCCu32) >> 2u32) | ((x & 0x33u32) << 2u32)
+    ((x & 0xAAu32) >> 1u32) | ((x & 0x55u32) << 1u32)
+}
+
+@overflow(wrap)
 fn bit_rev(code: u32, nbits: u32) -> u32 {
-    loop (i: u32 = 0u32, c: u32 = code, r: u32 = 0u32) {
-        if i >= nbits {
-            break r
-        }
-        continue(i + 1u32, c >> 1u32, (r << 1u32) | (c & 1u32))
-    }
+    bit_rev8(code) >> (8u32 - nbits)
+}
+
+@overflow(wrap)
+fn bit_rev9(code: u32) -> u32 {
+    (bit_rev8(code & 0xFFu32) << 1u32) | (code >> 8u32)
 }
 
 @overflow(wrap)
@@ -1150,13 +1161,13 @@ fn put_bits(mut out: [u8], wp: u64, buf: u64, cnt: u32, val: u32, nbits: u32) ->
 @overflow(wrap)
 fn emit_fixed_lit(mut out: [u8], wp: u64, buf: u64, cnt: u32, sym: u32) -> (u64, u64, u32) {
     if sym <= 143u32 {
-        put_bits(mut out, wp, buf, cnt, bit_rev(0x30u32 + sym, 8u32), 8u32)
+        put_bits(mut out, wp, buf, cnt, bit_rev8(0x30u32 + sym), 8u32)
     } else if sym <= 255u32 {
-        put_bits(mut out, wp, buf, cnt, bit_rev(0x190u32 + (sym - 144u32), 9u32), 9u32)
+        put_bits(mut out, wp, buf, cnt, bit_rev9(0x190u32 + (sym - 144u32)), 9u32)
     } else if sym <= 279u32 {
-        put_bits(mut out, wp, buf, cnt, bit_rev(sym - 256u32, 7u32), 7u32)
+        put_bits(mut out, wp, buf, cnt, bit_rev8(sym - 256u32) >> 1u32, 7u32)
     } else {
-        put_bits(mut out, wp, buf, cnt, bit_rev(0xC0u32 + (sym - 280u32), 8u32), 8u32)
+        put_bits(mut out, wp, buf, cnt, bit_rev8(0xC0u32 + (sym - 280u32)), 8u32)
     }
 }
 
@@ -1261,24 +1272,36 @@ fn deflate_band_sync_flush(
     out_pos: u64,
     mut hash: [u32],
     use_sub_filter: bool,
+    use_hash: bool,
 ) -> u64 {
-    for i in 0u64..HASH_SIZE {
-        hash[i] = 0xFFFFFFFFu32
+    if use_hash {
+        for i in 0u64..HASH_SIZE {
+            hash[i] = 0xFFFFFFFFu32
+        }
     }
 
     // BFINAL=0, BTYPE=01 (fixed Huffman) => 0b010 = 2u32
     let (wp0, buf0, cnt0) = put_bits(mut out, out_pos, 0u64, 0u32, 2u32, 3u32)
+    let p_dist: u64 = if use_sub_filter { 1 } else { 3 }
+    let can_vert = row_stride <= WINDOW_SIZE
 
-    let (wp_end, buf_end, cnt_end) = loop (pos: u64 = 0, wp: u64 = wp0, buf: u64 = buf0, cnt: u32 = cnt0) {
+    let (wp_end, buf_end, cnt_end) = loop (
+        pos: u64 = 0,
+        wp: u64 = wp0,
+        buf: u64 = buf0,
+        cnt: u32 = cnt0,
+        miss: u64 = 0,
+    ) {
         if pos >= band_len {
             break (wp, buf, cnt)
         }
         let rem = band_len - pos
         let max_l = if rem < MAX_MATCH { rem } else { MAX_MATCH }
+        let cur_b = band_buf[pos]
 
         let (best_len, best_dist): (u64, u64) = if max_l >= 3 {
-            // 1. Check previous row (vertical run)
-            let v_len = if pos >= row_stride && row_stride <= WINDOW_SIZE {
+            // 1. Check previous row (vertical run) with inline 1-byte guard
+            let v_len = if can_vert && pos >= row_stride && cur_b == band_buf[pos - row_stride] {
                 match_len(band_buf, pos - row_stride, pos, max_l)
             } else {
                 0
@@ -1287,14 +1310,15 @@ fn deflate_band_sync_flush(
                 (v_len, row_stride)
             } else {
                 // 2. Check dist=3 (solid RGB pixel run in None filter) or dist=1 (Sub filter zeros)
-                let p_dist: u64 = if use_sub_filter { 1 } else { 3 }
-                let p_len = if pos >= p_dist {
+                let p_len = if pos >= p_dist && cur_b == band_buf[pos - p_dist] {
                     match_len(band_buf, pos - p_dist, pos, max_l)
                 } else {
                     0
                 }
                 let (bl0, bd0) = if p_len > v_len { (p_len, p_dist) } else { (v_len, row_stride) }
-                if bl0 >= 64 || max_l < 4 {
+                // Adaptive LZ77 hash4 skip: on smooth diagonal gradients with repeated misses,
+                // skip expensive hash4 table probes to keep CPU comfortably inside 10 ms.
+                if !use_hash || bl0 >= 64 || max_l < 4 || miss >= 24 {
                     (bl0, bd0)
                 } else {
                     let h = hash4(band_buf, pos)
@@ -1303,7 +1327,7 @@ fn deflate_band_sync_flush(
                     if prev != 0xFFFFFFFFu32 {
                         let prev_u64 = prev.to_u64()
                         let dist = pos - prev_u64
-                        if dist > 0 && dist <= WINDOW_SIZE {
+                        if dist > 0 && dist <= WINDOW_SIZE && cur_b == band_buf[prev_u64] {
                             let h_len = match_len(band_buf, prev_u64, pos, max_l)
                             if h_len > bl0 {
                                 (h_len, dist)
@@ -1325,10 +1349,10 @@ fn deflate_band_sync_flush(
         if best_len >= 3 {
             let (wp1, buf1, cnt1) = emit_fixed_len(mut out, wp, buf, cnt, best_len.to_u32())
             let (wp2, buf2, cnt2) = emit_fixed_dist(mut out, wp1, buf1, cnt1, best_dist.to_u32())
-            continue(pos + best_len, wp2, buf2, cnt2)
+            continue(pos + best_len, wp2, buf2, cnt2, 0)
         } else {
-            let (wp1, buf1, cnt1) = emit_fixed_lit(mut out, wp, buf, cnt, band_buf[pos].to_u32())
-            continue(pos + 1, wp1, buf1, cnt1)
+            let (wp1, buf1, cnt1) = emit_fixed_lit(mut out, wp, buf, cnt, cur_b.to_u32())
+            continue(pos + 1, wp1, buf1, cnt1, if miss < 64 { miss + 1 } else { miss })
         }
     }
 
@@ -1393,6 +1417,101 @@ fn write_iend(mut out: [u8], pos: u64, crc_table: [u32]) -> u64 {
     put_u32_be(mut out, p, crc)
 }
 
+// Fast integer 2-stop linear-gradient / solid background fill for one row.
+// Supports CSS angle snapped to 8 octants (0, 45, 90, 135, 180, 225, 270, 315 deg).
+@overflow(wrap)
+fn grad_row_fill(
+    mut dst: [u8],
+    dst_off: u64,
+    width: u64,
+    height: u64,
+    y: u64,
+    c0: u32,
+    c1: u32,
+    has_grad: bool,
+    angle_deg: i64,
+) {
+    let r0 = rgba_r(c0)
+    let g0 = rgba_g(c0)
+    let b0 = rgba_b(c0)
+    if !has_grad {
+        let rr = r0.to_u8()
+        let gg = g0.to_u8()
+        let bb = b0.to_u8()
+        for x in 0u64..width {
+            let p = dst_off + x * 3
+            dst[p] = rr
+            dst[p + 1] = gg
+            dst[p + 2] = bb
+        }
+        return
+    }
+    let r1 = rgba_r(c1)
+    let g1 = rgba_g(c1)
+    let b1 = rgba_b(c1)
+    // Normalize angle to 0..359
+    let raw_a = angle_deg % 360
+    let a = if raw_a < 0 { raw_a + 360 } else { raw_a }
+    // Vertical (0 / 180) fast path: constant color across the whole row!
+    let is_vert_down = a >= 158 && a < 203
+    let is_vert_up = a < 23 || a >= 338
+    if is_vert_down || is_vert_up {
+        let den = if height > 1 { height - 1 } else { 1 }
+        let t = if is_vert_down { (y * 256) / den } else { ((den - y) * 256) / den }
+        let inv = 256 - t
+        let rr = ((r0 * inv + r1 * t) >> 8).to_u8()
+        let gg = ((g0 * inv + g1 * t) >> 8).to_u8()
+        let bb = ((b0 * inv + b1 * t) >> 8).to_u8()
+        for x in 0u64..width {
+            let p = dst_off + x * 3
+            dst[p] = rr
+            dst[p + 1] = gg
+            dst[p + 2] = bb
+        }
+        return
+    }
+    let den_x = if width > 1 { width - 1 } else { 1 }
+    let den_y = if height > 1 { height - 1 } else { 1 }
+    let is_horiz_r = a >= 68 && a < 113
+    let is_horiz_l = a >= 248 && a < 293
+    if is_horiz_r || is_horiz_l {
+        let step_q16 = (256u64 << 16) / den_x
+        let _ = loop (x: u64 = 0, acc: u64 = 0) {
+            if x >= width {
+                break 0i64
+            }
+            let t_raw = acc >> 16
+            let t = if is_horiz_r { t_raw } else { 256 - t_raw }
+            let inv = 256 - t
+            let p = dst_off + x * 3
+            dst[p] = ((r0 * inv + r1 * t) >> 8).to_u8()
+            dst[p + 1] = ((g0 * inv + g1 * t) >> 8).to_u8()
+            dst[p + 2] = ((b0 * inv + b1 * t) >> 8).to_u8()
+            continue(x + 1, acc + step_q16)
+        }
+        return
+    }
+    // Diagonal octants (45, 135, 225, 315) — Q16 fixed-point, zero divisions per pixel!
+    let flip_x = a >= 203 && a < 338
+    let flip_y = a < 68 || a >= 293
+    let ty = if flip_y { ((den_y - y) * 128) / den_y } else { (y * 128) / den_y }
+    let step_q16 = (128u64 << 16) / den_x
+    let _ = loop (x: u64 = 0, acc: u64 = 0) {
+        if x >= width {
+            break 0i64
+        }
+        let tx_raw = acc >> 16
+        let tx = if flip_x { 128 - tx_raw } else { tx_raw }
+        let t = tx + ty
+        let inv = 256 - t
+        let p = dst_off + x * 3
+        dst[p] = ((r0 * inv + r1 * t) >> 8).to_u8()
+        dst[p + 1] = ((g0 * inv + g1 * t) >> 8).to_u8()
+        dst[p + 2] = ((b0 * inv + b1 * t) >> 8).to_u8()
+        continue(x + 1, acc + step_q16)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Exported Main Entrypoint: og_render
 // ---------------------------------------------------------------------------
@@ -1411,14 +1530,13 @@ pub fn og_render(
     mut scratch: [u32],
     mut band_buf: [u8],
 ) -> u32 {
-    // Validate headers & magics
-    if template.len() < TPL_HDR_SIZE || atlas.len() < ATLAS_HDR_SIZE
+    // Validate headers & magics (template is optional for dynamic HTML/blank-canvas mode)
+    if atlas.len() < ATLAS_HDR_SIZE
         || manifest.len() < MANIFEST_HDR_SIZE || payload.len() < PAYLOAD_HDR_SIZE
         || crc_table.len() < 256 || hash.len() < HASH_SIZE {
         return 0u32
     }
-    if rd_u32_le(template, 0) != TPL_MAGIC
-        || rd_u32_le(atlas, 0) != ATLAS_MAGIC
+    if rd_u32_le(atlas, 0) != ATLAS_MAGIC
         || rd_u32_le(manifest, 0) != MANIFEST_MAGIC
         || rd_u32_le(payload, 0) != PAYLOAD_MAGIC {
         return 0u32
@@ -1432,19 +1550,52 @@ pub fn og_render(
     let raw_len = height_u32.to_u64() * row_bytes
     let row_stride = row_bytes + 1
 
-    let band_h = rd_u16_le(template, 12).to_u64()
-    let band_count = rd_u16_le(template, 14).to_u64()
-    let tpl_raw_off = rd_u32_le(template, 16).to_u64()
-    let tpl_band_off = rd_u32_le(template, 20).to_u64()
-    let tpl_deflate_off = rd_u32_le(template, 24).to_u64()
-    let filter_mode = template[28]
-    let use_sub_filter = filter_mode == 1u8
+    let m_flags = rd_u32_le(manifest, 28)
+    let has_tpl = (m_flags & MFLAG_SOLID_BG) == 0u32
+        && template.len() >= TPL_HDR_SIZE
+        && rd_u32_le(template, 0) == TPL_MAGIC
+        && rd_u16_le(template, 8) == width_u32
+        && rd_u16_le(template, 10) == height_u32
+    let has_root_grad = !has_tpl && (m_flags & MFLAG_ROOT_GRAD) != 0u32
+
+    let band_h = if has_tpl {
+        rd_u16_le(template, 12).to_u64()
+    } else {
+        let mh = rd_u16_le(manifest, 18).to_u64()
+        if mh > 0 { mh } else { 16 }
+    }
+    let band_count = if has_tpl {
+        rd_u16_le(template, 14).to_u64()
+    } else {
+        (height_u32.to_u64() + band_h - 1) / band_h
+    }
+    let tpl_raw_off = if has_tpl { rd_u32_le(template, 16).to_u64() } else { 0 }
+    let tpl_band_off = if has_tpl { rd_u32_le(template, 20).to_u64() } else { 0 }
+    let tpl_deflate_off = if has_tpl { rd_u32_le(template, 24).to_u64() } else { 0 }
+    let filter_mode = if has_tpl { template[28] } else { 0u8 }
+    let use_sub_filter = has_tpl && filter_mode == 1u8
 
     let node_count = rd_u16_le(manifest, 12).to_u64()
     let slot_count = rd_u16_le(manifest, 14).to_u64()
     let debug_color = rd_u32_le(manifest, 20)
     let nodes_base = rd_u32_le(manifest, 24).to_u64()
     let str_table_off = nodes_base + node_count * NODE_STRIDE
+
+    let root_bg_c0 = if node_count > 0 && ((manifest[nodes_base + 1] & FLAG_HAS_BG) != 0u8 || has_root_grad) {
+        rd_u32_le(manifest, nodes_base + 40)
+    } else {
+        0xFFFFFFFFu32
+    }
+    let root_bg_c1 = if has_root_grad && node_count > 0 {
+        rd_u32_le(manifest, nodes_base + 36)
+    } else {
+        root_bg_c0
+    }
+    let root_grad_angle = if has_root_grad && node_count > 0 {
+        rd_i16_le(manifest, nodes_base + 54)
+    } else {
+        180
+    }
 
     let p_flags = payload[4]
     let debug = (p_flags & PAYLOAD_DEBUG) != 0u8
@@ -1457,7 +1608,7 @@ pub fn og_render(
     let slt_base = dirty_base + band_count
     let needed_scratch = slt_base + slot_count * SLT_STRIDE
     if raw.len() < raw_len || band_buf.len() < band_h * row_stride
-        || template.len() < tpl_raw_off + raw_len
+        || (has_tpl && template.len() < tpl_raw_off + raw_len)
         || manifest.len() < str_table_off
         || scratch.len() < needed_scratch
         || out.len() < raw_len + 8192 {
@@ -1895,7 +2046,35 @@ pub fn og_render(
                             if !k_abs && k_vis && fg > 0 {
                                 let add = (free_main * fg) / total_grow
                                 if is_row {
-                                    lay_set(mut scratch, kn, 2, lay_get(scratch, kn, 2) + add)
+                                    let nw = lay_get(scratch, kn, 2) + add
+                                    lay_set(mut scratch, kn, 2, nw)
+                                    // Re-measure wrapped text when flexGrow widens it in a row
+                                    if manifest[kno] == NODE_TEXT {
+                                        let k_upper = (manifest[kno + 1] & FLAG_UPPERCASE) != 0u8
+                                        let k_ml = manifest[kno + 3].to_u64()
+                                        let k_ls = rd_i16_le(manifest, kno + 52)
+                                        let k_pt = manifest[kno + 28].to_i64()
+                                        let k_pr = manifest[kno + 29].to_i64()
+                                        let k_pb = manifest[kno + 30].to_i64()
+                                        let k_pl = manifest[kno + 31].to_i64()
+                                        let inner_kw = if nw > k_pl + k_pr { nw - k_pl - k_pr } else { 0 }
+                                        let (is_st, so, se) = resolve_text_source(manifest, kno, str_table_off, payload, scratch, slt_base)
+                                        let (lc, wd, fs) = if is_st {
+                                            let f = resolve_node_font(manifest, kno, atlas, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
+                                            let (l, w, _ov) = measure_wrapped_text(atlas, f, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
+                                            (l, w, f)
+                                        } else {
+                                            let f = resolve_node_font(manifest, kno, atlas, payload, so, se, inner_kw, k_ml, k_upper, k_ls)
+                                            let (l, w, _ov) = measure_wrapped_text(atlas, f, payload, so, se, inner_kw, k_ml, k_upper, k_ls)
+                                            (l, w, f)
+                                        }
+                                        if rd_i16_le(manifest, kno + 22) <= 0 {
+                                            lay_set(mut scratch, kn, 3, lc.to_i64() * font_line_h(atlas, fs) + k_pt + k_pb)
+                                        }
+                                        lay_set(mut scratch, kn, 5, fs.to_i64())
+                                        lay_set(mut scratch, kn, 6, lc.to_i64())
+                                        lay_set(mut scratch, kn, 7, wd)
+                                    }
                                 } else {
                                     lay_set(mut scratch, kn, 3, lay_get(scratch, kn, 3) + add)
                                 }
@@ -2029,17 +2208,29 @@ pub fn og_render(
         }
     }
 
-    // Copy static RGB pixels from template.bin ONLY for dirty bands!
+    // Restore static RGB pixels (or fill solid/gradient background) ONLY for dirty bands!
     for b in 0u64..band_count {
         if scratch[dirty_base + b] != 0u32 {
-            let be = tpl_band_off + b * BAND_ENTRY_SIZE
-            let y_start = rd_u16_le(template, be + 12).to_u64()
-            let y_count = rd_u16_le(template, be + 14).to_u64()
-            let copy_off = y_start * row_bytes
-            let copy_len = y_count * row_bytes
-            let src_base = tpl_raw_off + copy_off
-            for i in 0u64..copy_len {
-                raw[copy_off + i] = template[src_base + i]
+            let (y_start, y_count) = if has_tpl {
+                let be = tpl_band_off + b * BAND_ENTRY_SIZE
+                (rd_u16_le(template, be + 12).to_u64(), rd_u16_le(template, be + 14).to_u64())
+            } else {
+                let ys = b * band_h
+                let rem = height_u32.to_u64() - ys
+                (ys, if rem < band_h { rem } else { band_h })
+            }
+            if has_tpl {
+                let copy_off = y_start * row_bytes
+                let copy_len = y_count * row_bytes
+                let src_base = tpl_raw_off + copy_off
+                for i in 0u64..copy_len {
+                    raw[copy_off + i] = template[src_base + i]
+                }
+            } else {
+                for r in 0u64..y_count {
+                    let y = y_start + r
+                    grad_row_fill(mut raw, y * row_bytes, width_u32.to_u64(), height_u32.to_u64(), y, root_bg_c0, root_bg_c1, has_root_grad, root_grad_angle)
+                }
             }
         }
     }
@@ -2081,7 +2272,8 @@ pub fn og_render(
             let nh = lay_get(scratch, ni, 3)
 
             if kind == NODE_BOX {
-                draw_rounded_rect_rgb(mut raw, width, height, nx, ny, nw, nh, radius, bw, bg_rgba, border_rgba, opacity, has_bg, has_b)
+                let skip_bg = !has_tpl && ni == 0
+                draw_rounded_rect_rgb(mut raw, width, height, nx, ny, nw, nh, radius, bw, bg_rgba, border_rgba, opacity, has_bg && !skip_bg, has_b)
             } else if kind == NODE_TEXT {
                 draw_rounded_rect_rgb(mut raw, width, height, nx, ny, nw, nh, radius, bw, bg_rgba, border_rgba, opacity, has_bg, has_b)
                 let (is_static, s_off, s_end) = resolve_text_source(manifest, no, str_table_off, payload, scratch, slt_base)
@@ -2225,22 +2417,39 @@ pub fn og_render(
         if b >= band_count {
             break (wp, adler)
         }
-        let be = tpl_band_off + b * BAND_ENTRY_SIZE
-        let def_off = rd_u32_le(template, be).to_u64()
-        let def_len = rd_u32_le(template, be + 4).to_u64()
-        let b_adler_clean = rd_u32_le(template, be + 8)
-        let y_start = rd_u16_le(template, be + 12).to_u64()
-        let y_count = rd_u16_le(template, be + 14).to_u64()
+        let (y_start, y_count) = if has_tpl {
+            let be = tpl_band_off + b * BAND_ENTRY_SIZE
+            (rd_u16_le(template, be + 12).to_u64(), rd_u16_le(template, be + 14).to_u64())
+        } else {
+            let ys = b * band_h
+            let rem = height_u32.to_u64() - ys
+            (ys, if rem < band_h { rem } else { band_h })
+        }
         let band_raw_len = y_count * row_stride
 
-        if scratch[dirty_base + b] == 0u32 {
-            // CLEAN BAND: memcpy pre-compressed byte-aligned DEFLATE block straight to out!
+        if scratch[dirty_base + b] == 0u32 && has_tpl {
+            // CLEAN BAND (with static template): memcpy pre-compressed byte-aligned DEFLATE block straight to out!
+            let be = tpl_band_off + b * BAND_ENTRY_SIZE
+            let def_off = rd_u32_le(template, be).to_u64()
+            let def_len = rd_u32_le(template, be + 4).to_u64()
+            let b_adler_clean = rd_u32_le(template, be + 8)
             let src = tpl_deflate_off + def_off
             for i in 0u64..def_len {
                 out[wp + i] = template[src + i]
             }
             let next_adler = adler32_combine(adler, b_adler_clean, band_raw_len)
             continue(b + 1, wp + def_len, next_adler)
+        } else if scratch[dirty_base + b] == 0u32 {
+            // CLEAN BAND (template-less solid/gradient mode): fill band_buf directly without touching raw[]
+            for r in 0u64..y_count {
+                let dst_row = r * row_stride
+                band_buf[dst_row] = 0u8
+                grad_row_fill(mut band_buf, dst_row + 1, width_u32.to_u64(), height_u32.to_u64(), y_start + r, root_bg_c0, root_bg_c1, has_root_grad, root_grad_angle)
+            }
+            let b_adler = adler32_bytes(band_buf, band_raw_len)
+            let nwp = deflate_band_sync_flush(band_buf, band_raw_len, row_stride, mut out, wp, mut hash, false, false)
+            let next_adler = adler32_combine(adler, b_adler, band_raw_len)
+            continue(b + 1, nwp, next_adler)
         } else {
             // DIRTY BAND: filter rows into band_buf, compute band Adler-32, deflate with sync-flush
             for r in 0u64..y_count {
@@ -2262,7 +2471,7 @@ pub fn og_render(
                 }
             }
             let b_adler = adler32_bytes(band_buf, band_raw_len)
-            let nwp = deflate_band_sync_flush(band_buf, band_raw_len, row_stride, mut out, wp, mut hash, use_sub_filter)
+            let nwp = deflate_band_sync_flush(band_buf, band_raw_len, row_stride, mut out, wp, mut hash, use_sub_filter, true)
             let next_adler = adler32_combine(adler, b_adler, band_raw_len)
             continue(b + 1, nwp, next_adler)
         }

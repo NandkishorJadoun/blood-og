@@ -148,3 +148,12 @@ export function PillList(props?: ElementProps): ElementNode;
 export function Image(props?: ElementProps): ElementNode;
 export function Slot(props?: ElementProps): ElementNode;
 export function compileTemplate(spec: TemplateSpec): Promise<CompiledAssets>;
+export function buildFontAtlas(spec: {
+  fonts: Record<string, Uint8Array | ArrayBuffer>;
+  fallbackFonts?: Array<Uint8Array | ArrayBuffer>;
+  fontSlots: Record<string, FontSlotSpec>;
+  sprites?: Record<string, SpriteInput>;
+  codepoints?: number[];
+  alphaBits?: 4 | 8;
+  bandHeight?: number;
+}): Promise<{ atlas: Uint8Array; meta: Partial<CompiledTemplateMeta> }>;

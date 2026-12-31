@@ -3,6 +3,30 @@ import path from "node:path";
 import zlib from "node:zlib";
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
+import {
+  parseColorRgba,
+  parseInlineStyle,
+  parseTemplateHtml,
+  h,
+  Box,
+  Text,
+  PillList,
+  Image,
+  Slot,
+  compileTreeToIR,
+} from "./ir-compiler.js";
+
+export {
+  parseColorRgba,
+  parseInlineStyle,
+  parseTemplateHtml,
+  h,
+  Box,
+  Text,
+  PillList,
+  Image,
+  Slot,
+};
 
 const require = createRequire(import.meta.url);
 const { Resvg, initWasm } = require("@resvg/resvg-wasm");
@@ -271,337 +295,6 @@ export function parseSfntMetrics(sfnt) {
       const idx = gid < numberOfHMetrics ? gid : numberOfHMetrics - 1;
       return hmtx.readUInt16BE(idx * 4);
     },
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Color & Style Parsing
-// ---------------------------------------------------------------------------
-
-const NAMED_COLORS = {
-  transparent: [0, 0, 0, 0],
-  black: [0, 0, 0, 255],
-  white: [255, 255, 255, 255],
-};
-
-export function parseColorRgba(input) {
-  if (input == null) return 0;
-  if (Array.isArray(input)) {
-    const [r, g, b, a = 255] = input;
-    return packRgba(r, g, b, a > 1 ? a : Math.round(a * 255));
-  }
-  const s = String(input).trim().toLowerCase();
-  if (!s || s === "none") return 0;
-  if (NAMED_COLORS[s]) {
-    const [r, g, b, a] = NAMED_COLORS[s];
-    return packRgba(r, g, b, a);
-  }
-  if (s.startsWith("#")) {
-    const h = s.slice(1);
-    if (h.length === 3) {
-      return packRgba(
-        parseInt(h[0] + h[0], 16),
-        parseInt(h[1] + h[1], 16),
-        parseInt(h[2] + h[2], 16),
-        255,
-      );
-    }
-    if (h.length === 6) {
-      return packRgba(
-        parseInt(h.slice(0, 2), 16),
-        parseInt(h.slice(2, 4), 16),
-        parseInt(h.slice(4, 6), 16),
-        255,
-      );
-    }
-    if (h.length === 8) {
-      return packRgba(
-        parseInt(h.slice(0, 2), 16),
-        parseInt(h.slice(2, 4), 16),
-        parseInt(h.slice(4, 6), 16),
-        parseInt(h.slice(6, 8), 16),
-      );
-    }
-  }
-  const m = s.match(/^rgba?\(([^)]+)\)$/);
-  if (m) {
-    const parts = m[1].split(/[,\s/]+/).filter(Boolean).map(Number);
-    const r = parts[0] ?? 0;
-    const g = parts[1] ?? 0;
-    const b = parts[2] ?? 0;
-    const a = parts[3] === undefined ? 255 : Math.round(parts[3] * (parts[3] <= 1 ? 255 : 1));
-    return packRgba(r, g, b, a);
-  }
-  throw new Error(`Unsupported color value: "${input}"`);
-}
-
-function packRgba(r, g, b, a) {
-  return (
-    ((Math.max(0, Math.min(255, Math.round(r))) | 0) |
-      ((Math.max(0, Math.min(255, Math.round(g))) | 0) << 8) |
-      ((Math.max(0, Math.min(255, Math.round(b))) | 0) << 16) |
-      ((Math.max(0, Math.min(255, Math.round(a))) | 0) << 24)) >>>
-    0
-  );
-}
-
-function parsePx(val, fallback = 0) {
-  if (val == null) return fallback;
-  if (typeof val === "number") return val;
-  const s = String(val).trim();
-  if (!s) return fallback;
-  const n = parseFloat(s);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-function parsePadding(style = {}) {
-  let top = 0, right = 0, bottom = 0, left = 0;
-  if (style.padding != null) {
-    const parts =
-      typeof style.padding === "number"
-        ? [style.padding]
-        : String(style.padding).trim().split(/\s+/).map((p) => parsePx(p, 0));
-    if (parts.length === 1) top = right = bottom = left = parts[0];
-    else if (parts.length === 2) {
-      top = bottom = parts[0];
-      right = left = parts[1];
-    } else if (parts.length === 3) {
-      top = parts[0];
-      right = left = parts[1];
-      bottom = parts[2];
-    } else if (parts.length >= 4) {
-      [top, right, bottom, left] = parts;
-    }
-  }
-  if (style.paddingX != null || style.paddingHorizontal != null) {
-    const px = parsePx(style.paddingX ?? style.paddingHorizontal, 0);
-    left = right = px;
-  }
-  if (style.paddingY != null || style.paddingVertical != null) {
-    const py = parsePx(style.paddingY ?? style.paddingVertical, 0);
-    top = bottom = py;
-  }
-  if (style.paddingTop != null) top = parsePx(style.paddingTop, top);
-  if (style.paddingRight != null) right = parsePx(style.paddingRight, right);
-  if (style.paddingBottom != null) bottom = parsePx(style.paddingBottom, bottom);
-  if (style.paddingLeft != null) left = parsePx(style.paddingLeft, left);
-  return {
-    top: Math.max(0, Math.min(255, Math.round(top))),
-    right: Math.max(0, Math.min(255, Math.round(right))),
-    bottom: Math.max(0, Math.min(255, Math.round(bottom))),
-    left: Math.max(0, Math.min(255, Math.round(left))),
-  };
-}
-
-function parseBorder(style = {}) {
-  let width = 0;
-  let color = style.borderColor ?? null;
-  if (style.border != null) {
-    const s = String(style.border).trim();
-    const wm = s.match(/([0-9.]+)px/);
-    if (wm) width = parseFloat(wm[1]);
-    const cm = s.match(/(#[0-9a-fA-F]{3,8}|rgba?\([^)]+\))/);
-    if (cm && !color) color = cm[1];
-  }
-  if (style.borderWidth != null) width = parsePx(style.borderWidth, width);
-  return {
-    width: Math.max(0, Math.min(255, Math.round(width))),
-    rgba: color ? parseColorRgba(color) : 0,
-  };
-}
-
-function parseAlign(val) {
-  switch (String(val ?? "start").toLowerCase()) {
-    case "center":
-      return 1;
-    case "end":
-    case "flex-end":
-    case "right":
-      return 2;
-    case "stretch":
-      return 3;
-    default:
-      return 0;
-  }
-}
-
-function parseJustify(val) {
-  switch (String(val ?? "start").toLowerCase()) {
-    case "center":
-      return 1;
-    case "end":
-    case "flex-end":
-      return 2;
-    case "space-between":
-      return 3;
-    default:
-      return 0;
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Declarative / JSX-compatible Element Helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Hyperscript / JSX factory compatible with `workers-og`-style authoring.
- */
-export function h(type, props = {}, ...children) {
-  const flat = children.flat(Infinity).filter((c) => c != null && c !== false);
-  return { type, props: props ?? {}, children: flat };
-}
-
-export const Box = (props = {}, ...children) => h("box", props, ...children);
-export const Text = (props = {}, ...children) => h("text", props, ...children);
-export const PillList = (props = {}) => h("pill-list", props);
-export const Image = (props = {}) => h("image", props);
-export const Slot = (props = {}) => h("slot", props);
-
-// ---------------------------------------------------------------------------
-// Lightweight HTML + Inline CSS Parser (workers-og ergonomics)
-// ---------------------------------------------------------------------------
-
-function camelCaseCss(prop) {
-  return prop
-    .trim()
-    .toLowerCase()
-    .replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
-}
-
-export function parseInlineStyle(styleStr) {
-  const style = {};
-  if (!styleStr) return style;
-  for (const decl of String(styleStr).split(";")) {
-    const idx = decl.indexOf(":");
-    if (idx < 0) continue;
-    const key = camelCaseCss(decl.slice(0, idx));
-    const val = decl.slice(idx + 1).trim();
-    if (key) style[key] = val;
-  }
-  return style;
-}
-
-function decodeHtmlEntities(str) {
-  return str
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, n) => String.fromCodePoint(parseInt(n, 16)));
-}
-
-const VOID_TAGS = new Set(["img", "slot", "br", "hr", "input", "meta", "link"]);
-
-/**
- * Parse a template HTML string with inline CSS flexbox styles, `<svg>` static
- * chrome blocks, and `<slot name="..." />` / `data-slot="..."` markers into
- * `{ tree, staticSvgs }`.
- */
-export function parseTemplateHtml(html) {
-  const src = String(html).replace(/<!--[\s\S]*?-->/g, "");
-  const root = { type: "root", props: {}, children: [] };
-  const stack = [root];
-  const staticSvgs = [];
-
-  let i = 0;
-  while (i < src.length) {
-    const lt = src.indexOf("<", i);
-    if (lt < 0) {
-      const text = decodeHtmlEntities(src.slice(i));
-      if (text.trim()) stack[stack.length - 1].children.push(text.trim());
-      break;
-    }
-    if (lt > i) {
-      const raw = src.slice(i, lt);
-      const text = decodeHtmlEntities(raw);
-      if (text.trim()) stack[stack.length - 1].children.push(text.trim());
-    }
-
-    // Raw <svg ...>...</svg> block captured verbatim for static chrome rasterization
-    if (src.slice(lt, lt + 4).toLowerCase() === "<svg" && /[\s>]/.test(src[lt + 4] ?? "")) {
-      const closeIdx = src.toLowerCase().indexOf("</svg>", lt);
-      if (closeIdx < 0) throw new Error("Unclosed <svg> tag in templateHtml");
-      const svgMarkup = src.slice(lt, closeIdx + 6);
-      staticSvgs.push(svgMarkup);
-      i = closeIdx + 6;
-      continue;
-    }
-
-    if (src[lt + 1] === "/") {
-      const gt = src.indexOf(">", lt);
-      if (gt < 0) throw new Error("Unclosed closing tag in templateHtml");
-      if (stack.length > 1) stack.pop();
-      i = gt + 1;
-      continue;
-    }
-
-    const gt = src.indexOf(">", lt);
-    if (gt < 0) throw new Error("Unclosed opening tag in templateHtml");
-    let tagBody = src.slice(lt + 1, gt).trim();
-    const selfClose = tagBody.endsWith("/");
-    if (selfClose) tagBody = tagBody.slice(0, -1).trim();
-
-    const spMatch = tagBody.match(/^([a-zA-Z0-9_-]+)/);
-    if (!spMatch) {
-      i = gt + 1;
-      continue;
-    }
-    const tag = spMatch[1].toLowerCase();
-    const attrStr = tagBody.slice(tag.length);
-    const props = {};
-    const attrRe = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
-    let m;
-    while ((m = attrRe.exec(attrStr))) {
-      const k = m[1];
-      const v = m[2] ?? m[3] ?? m[4] ?? true;
-      if (k === "style" && typeof v === "string") props.style = parseInlineStyle(v);
-      else if (k === "data-slot") props.slot = v;
-      else if (k === "data-name" || k === "name") props.name = v;
-      else if (k === "data-kind") props.kind = v;
-      else if (k === "data-sprite") props.sprite = v;
-      else if (k === "data-static") props.static = true;
-      else if (k === "data-max-lines") props.maxLines = Number(v);
-      else if (k === "data-size-steps" && typeof v === "string") {
-        props.sizeSteps = v.split(",").map((s) => Number(s.trim())).filter(Number.isFinite);
-      } else if (k === "data-hide-if-empty") {
-        props.hideIfEmpty = v !== "false" && v !== "0";
-      } else if (k === "data-ellipsis") {
-        props.ellipsis = v !== "false" && v !== "0";
-      } else if (k === "data-pill-style" && typeof v === "string") {
-        props.pillStyle = parseInlineStyle(v);
-      } else if (k === "data-baseline-offset") {
-        props.baselineOffset = Number(v);
-      } else if (k === "data-uppercase") {
-        props.uppercase = v !== "false" && v !== "0";
-      } else {
-        props[k] = v;
-      }
-    }
-
-    const nodeType =
-      props.kind === "pill-list" || tag === "pill-list"
-        ? "pill-list"
-        : tag === "img" || tag === "image"
-          ? "image"
-          : tag === "slot"
-            ? props.kind ?? "text"
-            : tag === "span" || tag === "p" || tag === "h1" || tag === "h2" || tag === "h3" || tag === "text"
-              ? "text"
-              : "box";
-
-    const node = { type: nodeType, props, children: [] };
-    stack[stack.length - 1].children.push(node);
-    if (!selfClose && !VOID_TAGS.has(tag)) {
-      stack.push(node);
-    }
-    i = gt + 1;
-  }
-
-  return {
-    tree: root.children.length === 1 ? root.children[0] : h("box", {}, ...root.children),
-    staticSvgs,
   };
 }
 
@@ -937,393 +630,6 @@ function buildAtlasV2({
 }
 
 // ---------------------------------------------------------------------------
-// Tree -> Flat BFS Mini-Flex Binary IR ("BOGF" v2)
-// ---------------------------------------------------------------------------
-
-function normalizeFontKey(font, size, weight, lineHeight, letterSpacing) {
-  return `${font}|${Math.round(size)}|${Math.round(weight ?? 400)}|${Math.round(lineHeight)}|${(letterSpacing ?? 0).toFixed(4)}`;
-}
-
-function compileTreeToIR({
-  tree,
-  width,
-  height,
-  bandHeight,
-  debugColor = "#c8431a",
-  fontNames,
-  fontSlotsSpec = {},
-  spriteIndexByName,
-}) {
-  const fontSlotList = [];
-  const fontSlotIndexByKey = new Map();
-  const fontSlotIndexByName = {};
-
-  const registerFontSlot = (cfg, explicitName) => {
-    const lineH =
-      cfg.lineHeight != null
-        ? cfg.lineHeight <= 3
-          ? Math.round(cfg.size * cfg.lineHeight)
-          : Math.round(cfg.lineHeight)
-        : Math.round(cfg.size * 1.2);
-    const key = normalizeFontKey(cfg.font, cfg.size, cfg.weight, lineH, cfg.letterSpacing);
-    let idx = fontSlotIndexByKey.get(key);
-    if (idx === undefined) {
-      idx = fontSlotList.length;
-      fontSlotIndexByKey.set(key, idx);
-      fontSlotList.push({
-        font: cfg.font,
-        size: Math.round(cfg.size),
-        weight: cfg.weight ?? 400,
-        lineHeight: lineH,
-        letterSpacing: cfg.letterSpacing ?? 0,
-      });
-    }
-    if (explicitName) fontSlotIndexByName[explicitName] = idx;
-    return idx;
-  };
-
-  for (const [name, cfg] of Object.entries(fontSlotsSpec)) {
-    registerFontSlot(cfg, name);
-  }
-
-  const slotNames = [];
-  const slotKinds = [];
-  const slotIndexByName = new Map();
-  const nodeIndexByName = {};
-  const staticStrings = [];
-  let staticStrLen = 0;
-
-  const ensureSlot = (name, kind) => {
-    if (slotIndexByName.has(name)) return slotIndexByName.get(name);
-    const idx = slotNames.length;
-    slotNames.push(name);
-    slotKinds.push(kind);
-    slotIndexByName.set(name, idx);
-    return idx;
-  };
-
-  const addStaticString = (str) => {
-    const bytes = Buffer.from(String(str), "utf8");
-    const off = staticStrLen;
-    staticStrings.push(bytes);
-    staticStrLen += bytes.length;
-    return { off, len: bytes.length };
-  };
-
-  const resolveNodeFont = (el, style, inheritedFont) => {
-    const explicitSlot = el.props?.fontSlot ?? el.props?.font;
-    if (explicitSlot && fontSlotIndexByName[explicitSlot] !== undefined) {
-      return fontSlotIndexByName[explicitSlot];
-    }
-    const fontName =
-      style.fontFamily && fontNames.includes(style.fontFamily)
-        ? style.fontFamily
-        : inheritedFont;
-    const size = parsePx(style.fontSize, 20);
-    const weight = style.fontWeight != null ? Number(style.fontWeight) : undefined;
-    const lhRaw = style.lineHeight;
-    const lineHeight =
-      lhRaw != null
-        ? parsePx(lhRaw, 1.25) <= 3 && !String(lhRaw).endsWith("px")
-          ? Math.round(size * parsePx(lhRaw, 1.25))
-          : Math.round(parsePx(lhRaw, size * 1.25))
-        : Math.round(size * 1.25);
-    let ls = 0;
-    if (style.letterSpacing != null) {
-      const s = String(style.letterSpacing).trim();
-      if (s.endsWith("em")) ls = parseFloat(s);
-      else if (s.endsWith("px")) ls = parseFloat(s) / size;
-      else if (Number.isFinite(Number(s))) ls = Number(s);
-    }
-    return registerFontSlot({ font: fontName, size, weight, lineHeight, letterSpacing: ls });
-  };
-
-  const defaultFont = fontNames[0];
-
-  // BFS flatten so:
-  //   (1) parent index < child index for all nodes (valid reverse-order Pass 1 & forward Pass 2)
-  //   (2) direct children of every BOX are strictly contiguous [first_child .. first_child + child_count)
-  const nodes = [];
-  const queue = [{ el: tree, inheritedColor: "#181615", inheritedFont: defaultFont }];
-  nodes.push(null); // placeholder for root index 0
-
-  let head = 0;
-  while (head < queue.length) {
-    const item = queue[head];
-    const ni = head++;
-    const el = item.el;
-    const props = el.props ?? {};
-    const style = props.style ?? {};
-
-    const nodeName = props.name ?? props.id ?? null;
-    if (nodeName && !props.slot) nodeIndexByName[nodeName] = ni;
-    if (props.slot && !nodeIndexByName[props.slot]) nodeIndexByName[props.slot] = ni;
-
-    const kindStr = el.type;
-    let kind = NODE_BOX;
-    if (kindStr === "text") kind = NODE_TEXT;
-    else if (kindStr === "pill-list") kind = NODE_PILL_LIST;
-    else if (kindStr === "image") kind = NODE_IMAGE;
-
-    let flags = 0;
-    let xflags = 0;
-
-    const isRow =
-      kind === NODE_PILL_LIST ||
-      String(style.flexDirection ?? (kind === NODE_BOX ? "row" : "column")).toLowerCase() === "row";
-    if (isRow) flags |= FLAG_FLEX_ROW;
-    if (String(style.flexWrap ?? "").toLowerCase() === "wrap") flags |= FLAG_FLEX_WRAP;
-    if (String(style.position ?? "").toLowerCase() === "absolute") flags |= FLAG_POS_ABS;
-    if (props.uppercase || String(style.textTransform ?? "").toLowerCase() === "uppercase") {
-      flags |= FLAG_UPPERCASE;
-    }
-    if (props.hideIfEmpty !== false) flags |= FLAG_HIDE_IF_EMPTY;
-    if (props.ellipsis || String(style.textOverflow ?? "").toLowerCase() === "ellipsis") {
-      xflags |= XFLAG_ELLIPSIS;
-    }
-    if (Number(style.flexShrink ?? 0) > 0) xflags |= XFLAG_FLEX_SHRINK;
-
-    const fgColor = style.color ?? item.inheritedColor;
-    const bgColor = style.backgroundColor ?? style.background ?? null;
-    const bgRgba = bgColor && !String(bgColor).includes("gradient") ? parseColorRgba(bgColor) : 0;
-    if ((bgRgba >>> 24) > 0) flags |= FLAG_HAS_BG;
-
-    const border = parseBorder(style);
-    if (border.width > 0 && (border.rgba >>> 24) > 0) flags |= FLAG_HAS_BORDER;
-
-    const pad = parsePadding(style);
-    const gapVal = parsePx(style.gap, 0);
-    const rowGap = parsePx(style.rowGap, gapVal);
-    const colGap = parsePx(style.columnGap, gapVal);
-    const gapMain = Math.max(0, Math.min(255, Math.round(isRow ? colGap : rowGap)));
-    const gapCross = Math.max(0, Math.min(255, Math.round(isRow ? rowGap : colGap)));
-
-    const opacity =
-      style.opacity != null
-        ? Math.max(0, Math.min(255, Math.round(Number(style.opacity) * 255)))
-        : 255;
-
-    let slotIdx = NONE_U16;
-    let staticStr = { off: 0, len: 0 };
-    let fontSlot = 0;
-    let altFont1 = NONE_U8;
-    let altFont2 = NONE_U8;
-    let spriteIdx = NONE_U8;
-    let lsQ8 = 0;
-    let baseOff = Math.round(parsePx(props.baselineOffset, 0));
-
-    if (props.letterSpacingPx != null) {
-      lsQ8 = Math.round(Number(props.letterSpacingPx) * 256);
-    }
-
-    if (kind === NODE_TEXT) {
-      fontSlot = resolveNodeFont(el, style, item.inheritedFont);
-      const slotName = props.slot ?? (props.name && el.children.length === 0 ? props.name : null);
-      if (slotName) {
-        slotIdx = ensureSlot(slotName, "text");
-      } else {
-        const txt = el.children.map((c) => (typeof c === "string" ? c : "")).join("");
-        if (txt.length > 0) {
-          flags |= FLAG_STATIC_TEXT;
-          staticStr = addStaticString(txt);
-        }
-      }
-      if (Array.isArray(props.sizeSteps) && props.sizeSteps.length > 0) {
-        xflags |= XFLAG_WIDTH_STEP;
-        const baseCfg = fontSlotList[fontSlot];
-        const resolveStep = (step) => {
-          if (typeof step === "string" && fontSlotIndexByName[step] !== undefined) {
-            return fontSlotIndexByName[step];
-          }
-          if (typeof step === "number") {
-            const ratio = step / baseCfg.size;
-            return registerFontSlot({
-              font: baseCfg.font,
-              size: step,
-              weight: baseCfg.weight,
-              lineHeight: Math.round(baseCfg.lineHeight * ratio),
-              letterSpacing: baseCfg.letterSpacing,
-            });
-          }
-          if (step && typeof step === "object") {
-            if (step.font && fontSlotIndexByName[step.font] !== undefined) {
-              return fontSlotIndexByName[step.font];
-            }
-            return registerFontSlot({ ...baseCfg, ...step });
-          }
-          return NONE_U8;
-        };
-        altFont1 = resolveStep(props.sizeSteps[0]);
-        if (props.sizeSteps[1] != null) altFont2 = resolveStep(props.sizeSteps[1]);
-      }
-    } else if (kind === NODE_PILL_LIST) {
-      const ps = props.pillStyle ?? style;
-      fontSlot = resolveNodeFont(el, ps, item.inheritedFont);
-      const slotName = props.slot ?? props.name;
-      if (slotName) slotIdx = ensureSlot(slotName, "list");
-      // Override pill bg/border/padding/radius from pillStyle if provided
-      if (props.pillStyle) {
-        const pbg = ps.backgroundColor ? parseColorRgba(ps.backgroundColor) : 0;
-        const pbd = parseBorder(ps);
-        const ppad = parsePadding(ps);
-        const pfg = ps.color ? parseColorRgba(ps.color) : parseColorRgba(fgColor);
-        const pRadius = Math.max(0, Math.min(255, Math.round(parsePx(ps.borderRadius, parsePx(style.borderRadius, 0)))));
-        let pFlags = flags;
-        if ((pbg >>> 24) > 0) pFlags |= FLAG_HAS_BG;
-        if (pbd.width > 0 && (pbd.rgba >>> 24) > 0) pFlags |= FLAG_HAS_BORDER;
-        flags = pFlags;
-        // store pill-specific overrides cleanly below
-        Object.assign(pad, ppad);
-        props._pillBgRgba = pbg;
-        props._pillFgRgba = pfg;
-        props._pillBorder = pbd;
-        props._pillRadius = pRadius;
-      }
-    } else if (kind === NODE_IMAGE) {
-      const slotName = props.slot ?? props.name;
-      if (slotName) slotIdx = ensureSlot(slotName, "image");
-      if (props.sprite != null && spriteIndexByName.has(props.sprite)) {
-        spriteIdx = spriteIndexByName.get(props.sprite);
-      }
-    }
-
-    let firstChild = NONE_U16;
-    let childCount = 0;
-    if (kind === NODE_BOX) {
-      const elemKids = (el.children ?? []).filter((c) => c && typeof c === "object");
-      if (elemKids.length > 0) {
-        firstChild = queue.length;
-        childCount = elemKids.length;
-        for (const kid of elemKids) {
-          queue.push({
-            el: kid,
-            inheritedColor: fgColor,
-            inheritedFont:
-              style.fontFamily && fontNames.includes(style.fontFamily)
-                ? style.fontFamily
-                : item.inheritedFont,
-          });
-          nodes.push(null);
-        }
-      }
-    }
-
-    const effFgRgba = props._pillFgRgba ?? parseColorRgba(fgColor);
-    const effBgRgba = props._pillBgRgba ?? bgRgba;
-    const effBorder = props._pillBorder ?? border;
-    const effRadius =
-      props._pillRadius ?? Math.max(0, Math.min(255, Math.round(parsePx(style.borderRadius, 0))));
-
-    nodes[ni] = {
-      kind,
-      flags,
-      xflags,
-      maxLines: Math.max(0, Math.min(255, Number(props.maxLines ?? style.WebkitLineClamp ?? 0))),
-      alignItems: parseAlign(style.alignItems),
-      justifyContent: parseJustify(style.justifyContent),
-      textAlign: parseAlign(style.textAlign ?? "left"),
-      flexGrow: Math.max(0, Math.min(255, Math.round(Number(style.flexGrow ?? 0)))),
-      slotIdx,
-      firstChild,
-      childCount,
-      fontSlot,
-      x: Math.round(parsePx(style.left ?? style.x ?? props.x, 0)),
-      y: Math.round(parsePx(style.top ?? style.y ?? props.y, 0)),
-      width: Math.round(parsePx(style.width ?? props.width, 0)),
-      height: Math.round(parsePx(style.height ?? props.height, 0)),
-      maxWidth: Math.round(parsePx(style.maxWidth ?? props.maxWidth, 0)),
-      maxHeight: Math.round(parsePx(style.maxHeight ?? props.maxHeight, 0)),
-      padTop: pad.top,
-      padRight: pad.right,
-      padBottom: pad.bottom,
-      padLeft: pad.left,
-      gapMain,
-      gapCross,
-      borderWidth: effBorder.width,
-      borderRadius: effRadius,
-      fgRgba: effFgRgba,
-      bgRgba: effBgRgba,
-      borderRgba: effBorder.rgba,
-      opacity,
-      altFont1,
-      altFont2,
-      spriteIdx,
-      lsQ8,
-      baseOff,
-      staticStrOff: staticStr.off,
-      staticStrLen: staticStr.len,
-    };
-  }
-
-  const header = Buffer.alloc(32);
-  header.writeUInt32LE(MANIFEST_MAGIC, 0);
-  header.writeUInt16LE(2, 4); // version 2
-  header.writeUInt16LE(0, 6); // colorMode 0 = RGB truecolor
-  header.writeUInt16LE(width, 8);
-  header.writeUInt16LE(height, 10);
-  header.writeUInt16LE(nodes.length, 12);
-  header.writeUInt16LE(slotNames.length, 14);
-  header.writeUInt16LE(1, 16); // root_count = 1
-  header.writeUInt16LE(bandHeight, 18);
-  header.writeUInt32LE(parseColorRgba(debugColor), 20);
-  header.writeUInt32LE(32, 24); // nodes_off
-
-  const nodeBuf = Buffer.alloc(nodes.length * NODE_STRIDE);
-  for (let i = 0; i < nodes.length; i++) {
-    const n = nodes[i];
-    const o = i * NODE_STRIDE;
-    nodeBuf.writeUInt8(n.kind, o);
-    nodeBuf.writeUInt8(n.flags, o + 1);
-    nodeBuf.writeUInt8(0, o + 2);
-    nodeBuf.writeUInt8(n.maxLines, o + 3);
-    nodeBuf.writeUInt8(n.alignItems, o + 4);
-    nodeBuf.writeUInt8(n.justifyContent, o + 5);
-    nodeBuf.writeUInt8(n.textAlign, o + 6);
-    nodeBuf.writeUInt8(n.flexGrow, o + 7);
-    nodeBuf.writeUInt16LE(n.slotIdx, o + 8);
-    nodeBuf.writeUInt16LE(n.firstChild, o + 10);
-    nodeBuf.writeUInt16LE(n.childCount, o + 12);
-    nodeBuf.writeUInt16LE(n.fontSlot, o + 14);
-    nodeBuf.writeInt16LE(n.x, o + 16);
-    nodeBuf.writeInt16LE(n.y, o + 18);
-    nodeBuf.writeInt16LE(n.width, o + 20);
-    nodeBuf.writeInt16LE(n.height, o + 22);
-    nodeBuf.writeInt16LE(n.maxWidth, o + 24);
-    nodeBuf.writeInt16LE(n.maxHeight, o + 26);
-    nodeBuf.writeUInt8(n.padTop, o + 28);
-    nodeBuf.writeUInt8(n.padRight, o + 29);
-    nodeBuf.writeUInt8(n.padBottom, o + 30);
-    nodeBuf.writeUInt8(n.padLeft, o + 31);
-    nodeBuf.writeUInt8(n.gapMain, o + 32);
-    nodeBuf.writeUInt8(n.gapCross, o + 33);
-    nodeBuf.writeUInt8(n.borderWidth, o + 34);
-    nodeBuf.writeUInt8(n.borderRadius, o + 35);
-    nodeBuf.writeUInt32LE(n.fgRgba >>> 0, o + 36);
-    nodeBuf.writeUInt32LE(n.bgRgba >>> 0, o + 40);
-    nodeBuf.writeUInt32LE(n.borderRgba >>> 0, o + 44);
-    nodeBuf.writeUInt8(n.opacity, o + 48);
-    nodeBuf.writeUInt8(n.altFont1, o + 49);
-    nodeBuf.writeUInt8(n.altFont2, o + 50);
-    nodeBuf.writeUInt8(n.spriteIdx, o + 51);
-    nodeBuf.writeInt16LE(n.lsQ8, o + 52);
-    nodeBuf.writeInt16LE(n.baseOff, o + 54);
-    nodeBuf.writeUInt16LE(n.staticStrOff, o + 56);
-    nodeBuf.writeUInt16LE(n.staticStrLen, o + 58);
-    nodeBuf.writeUInt16LE(NONE_U16, o + 60);
-    nodeBuf.writeUInt16LE(n.xflags, o + 62);
-  }
-
-  return {
-    manifest: new Uint8Array(Buffer.concat([header, nodeBuf, ...staticStrings])),
-    fontSlotList,
-    slotNames,
-    slotKinds,
-    nodeIndexByName,
-    nodeCount: nodes.length,
-  };
-}
-
-// ---------------------------------------------------------------------------
 // Public compileTemplate API
 // ---------------------------------------------------------------------------
 
@@ -1479,6 +785,7 @@ export async function compileTemplate(spec) {
     nodes: nodeIndexByName,
     sprites: spritesMeta,
     fontSlots: fontSlotList.length,
+    fonts: fontSlotList,
     templateDeflateBytes: deflateBytes,
   };
 
@@ -1514,4 +821,67 @@ export async function compileTemplate(spec) {
       );
     },
   };
+}
+
+/**
+ * Build a standalone reusable font + sprite atlas (`atlas.bin` + `meta`)
+ * for dynamic per-request HTML/CSS mode without requiring a static `template.bin`.
+ */
+export async function buildFontAtlas(spec) {
+  await ensureResvg();
+  const { alphaBits = 8, bandHeight = 16 } = spec;
+  const fontSfntByName = {};
+  const fontMetricsByName = {};
+  const allFontBuffers = [];
+  for (const [name, data] of Object.entries(spec.fonts ?? {})) {
+    const sfnt = woffToSfnt(data);
+    fontSfntByName[name] = sfnt;
+    fontMetricsByName[name] = parseSfntMetrics(sfnt);
+    allFontBuffers.push(sfnt);
+  }
+  const fallbackFonts = [];
+  for (const fb of spec.fallbackFonts ?? []) {
+    const sfnt = woffToSfnt(fb);
+    fallbackFonts.push({ sfnt, metrics: parseSfntMetrics(sfnt) });
+    allFontBuffers.push(sfnt);
+  }
+  const fontSlotList = Object.values(spec.fontSlots ?? {}).map((cfg) => ({
+    font: cfg.font,
+    size: Math.round(cfg.size),
+    weight: cfg.weight ?? 400,
+    lineHeight: cfg.lineHeight != null ? Math.round(cfg.lineHeight) : Math.round(cfg.size * 1.2),
+    letterSpacing: cfg.letterSpacing ?? 0,
+  }));
+  const spriteList = [];
+  const spritesMeta = {};
+  for (const [name, entry] of Object.entries(spec.sprites ?? {})) {
+    spritesMeta[name] = spriteList.length;
+    if (typeof entry === "string" || entry?.svg) {
+      const svg = typeof entry === "string" ? entry : entry.svg;
+      const targetW = typeof entry === "object" ? entry.width : undefined;
+      const fitTo = targetW ? { mode: "width", value: targetW } : { mode: "original" };
+      const r = new Resvg(svg, { font: { fontBuffers: allFontBuffers, loadSystemFonts: false }, fitTo }).render();
+      spriteList.push({ name, width: r.width, height: r.height, data: r.pixels });
+    } else if (entry?.data && entry?.width && entry?.height) {
+      spriteList.push({ name, width: entry.width, height: entry.height, data: new Uint8Array(entry.data) });
+    }
+  }
+  const atlas = buildAtlasV2({
+    fontSlots: fontSlotList,
+    fontSfntByName,
+    fontMetricsByName,
+    fallbackFonts,
+    codepoints: spec.codepoints ?? DEFAULT_CODEPOINTS,
+    alphaBits,
+    sprites: spriteList,
+  });
+  const meta = {
+    version: 2,
+    colorMode: "rgb",
+    bandHeight,
+    fonts: fontSlotList,
+    fontSlots: fontSlotList.length,
+    sprites: spritesMeta,
+  };
+  return { atlas, meta };
 }

@@ -8,7 +8,9 @@ See [DESIGN.md](./DESIGN.md) for the v2 binary format (`BOGT` / `BOGA` / `BOGF` 
 
 ## What's in v2
 
-- **`workers-og`-style authoring at build time**: declarative flex element trees (`Box`, `Text`, `PillList`, `Image`) or inline HTML+CSS+`<svg>` (`templateHtml`).
+- **Two rendering modes sharing the same Blood `wasm32` engine**:
+  - **Compiled mode**: `new ImageResponse(compiled, values, options)` — static SVG chrome + pre-compressed dirty-band DEFLATE (`2–6 ms` warm CPU on Workers).
+  - **Dynamic per-request HTML/CSS mode**: `new ImageResponse(htmlString, { renderer, width, height })` via `createHtmlRenderer` — zero-dependency HTML/CSS parser (`src-js/ir-compiler.js`) compiles arbitrary per-request HTML trees directly into `BOGF` Mini-Flex IR with optional `template.bin` or template-less solid / 2-stop CSS `linear-gradient` fills and per-request `width`/`height` (up to `maxWidth × maxHeight`), with `0 B` Wasm memory growth.
 - **24-bit RGB truecolor compositing**: real Porter-Duff `source-over` alpha blending for text, rounded rects, borders, dynamic colors/opacity, and RGBA sprites/avatars — zero AA halos over gradients, glows, or drop shadows.
 - **Mini-Flex IR runtime layout** (zero recursion): `row`/`column`/`wrap`, `gap`/`rowGap`/`columnGap`, `padding`, `alignItems`, `justifyContent`, `flexGrow`, `position: absolute`, explicit `\n`, word wrap, ellipsis truncation (`…`), width-measured font-size stepping, conditional `hideIfEmpty`, and wrapping `PillList`.
 - **Sorted-codepoint Atlas v2 (`BOGA`)**: O(log N) binary search across full 1–4 byte UTF-8, build-time `fallbackFonts` (e.g. `₹` + accented Latin + smart quotes + `€`/`£`/`·`/`…`), 8-bit or 4-bit alpha, and curated RGBA SVG sprites.
@@ -79,14 +81,29 @@ Built with **Blood `0.0.28`** (`#de7e0ab5`), **zero Wasm imports**.
 
 Linear memory growth across 260+ renders: **0 B** (`9,024 KB` → `9,024 KB`).
 
-### Real Cloudflare Workers Observability (`blood-og-bench.2006.workers.dev`, Version `a92536cb`, FRA)
+### Real Cloudflare Workers Observability (`blood-og-bench.2006.workers.dev`, Version `1c4535c7`, FRA)
 
-25 logged invocations across 5 dynamic payloads (default card, empty-subtitle + custom accent/sprite, Unicode stress test, `debug=1`, alternate city):
+30 logged invocations (`30/30 ok`, `0 exceededCpu`) across compiled `/` and dynamic HTML `/html` (`compact`, `hero`, `split`, `POST /html`). Worker upload: `2,907.14 KiB` raw / **`158.02 KiB` gzip** (`Worker Startup Time: 1 ms`).
 
-- **Worker upload:** `2,857.70 KiB` raw / **`146.42 KiB` gzip**
-- **`$workers.outcome`:** **`25/25 ok`**, **`0 exceededCpu` (0.0%)**
-- **CPU time (all 25):** `min=2 ms`, **`median=3 ms`**, **`p95=4 ms`**, `max=11 ms` (cold #1), `mean=3.28 ms`
-- **Warm requests (`24/25`):** 4× `2 ms`, 17× `3 ms`, 3× `4 ms` (`mean=2.96 ms`, `median=3 ms`, `p95=4 ms`)
+| Route | Mode | Size | Live Workers CPU | Mean |
+|---|---|---:|---:|---:|
+| `GET /` | Compiled (`template.bin`) | `1200×630` | `4, 5, 5, 6, 6, 15 ms` (med `6 ms`) | `6.83 ms` |
+| `GET /html?tpl=compact` | Dynamic HTML, vertical gradient | `800×420` | `4, 4, 4, 5, 5, 7 ms` (med `5 ms`) | `4.83 ms` |
+| `POST /html` | Dynamic raw HTML body, vertical gradient | `1200×630` | `7, 8, 9, 9, 9, 10 ms` (med `9 ms`) | `8.67 ms` |
+| `GET /html?tpl=hero` | Dynamic HTML, 135° diagonal gradient | `1200×630` | `11, 12, 12, 13, 14, 15 ms` (med `13 ms`) | `12.83 ms` |
+| `GET /html?tpl=split` | Dynamic HTML, 2-col `flexGrow` + 135° diag | `1200×630` | `11, 14, 14, 15, 16, 19 ms` (med `15 ms`) | `14.83 ms` |
+
+Previous single-mode deploy (`a92536cb`, compiled `/` only, 25 requests): `25/25 ok`, `0 exceededCpu`, warm `median=3 ms`, `p95=4 ms`, `max=11 ms` (cold #1).
+
+Takeaway: **compiled mode**, **`800×420` dynamic HTML**, and **`1200×630` solid/vertical-gradient dynamic HTML** stay under `10 ms` CPU; for `1200×630` diagonal gradients, pair dynamic HTML with a reusable `template.bin` (`useTemplate: true`) to avoid re-encoding all 40 gradient bands on every request.
+
+### Local Benchmarks (`blood-og` v2, Node V8 & Bun JSC)
+
+- `dist/blood_og.wasm`: **`47,438 B` raw / `19,129 B` gzip** (zero imports)
+- Linear memory growth: **0 B** (compiled `9,024 KB → 9,024 KB`; dynamic HTML `6,848 KB → 6,848 KB`)
+- Node V8 single-card medians: compiled `bangalore` **`1.701 ms`**, `compact 800×420` **`1.474 ms`**, `solid 1200×630` **`3.199 ms`**, `vert 1200×630` **`3.406 ms`**, `diag 1200×630` **`4.559 ms`**
+- Node V8 mixed warm: compiled **`2.987 ms`** (`p95 3.744 ms`, dense **`3.196 ms`**), dynamic HTML **`6.072 ms`** (`p95 8.139 ms`)
+- Bun JSC mixed warm: compiled **`3.173 ms`** (`p95 4.029 ms`, dense **`3.354 ms`**), dynamic HTML **`6.433 ms`** (`p95 7.956 ms`)
 
 ### Local Benchmarks (`indian-subreddits` v2 fixture via `ImageResponse`)
 

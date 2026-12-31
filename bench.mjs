@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import zlib from "node:zlib";
 import { performance } from "node:perf_hooks";
-import { ImageResponse, createRenderer } from "./src-js/index.js";
+import { ImageResponse, createRenderer, createHtmlRenderer } from "./src-js/index.js";
 import { compileTemplate } from "./src-js/build.js";
 
 const WASM_PATH = "dist/blood_og.wasm";
@@ -268,4 +268,104 @@ console.log(
 );
 console.log(
   `Worst-case dense card (60 iters): median=${ws.median.toFixed(3)} ms  p95=${ws.p95.toFixed(3)} ms  min=${ws.min.toFixed(3)} ms  max=${ws.max.toFixed(3)} ms`,
+);
+
+// Dynamic per-request HTML/CSS -> Mini-Flex IR benchmark (template-less mode!)
+const htmlRenderer = createHtmlRenderer({
+  wasm,
+  atlas,
+  meta,
+  maxWidth: 1200,
+  maxHeight: 630,
+});
+const DYN_SAMPLES = [
+  {
+    name: "dyn-hero",
+    width: 1200,
+    height: 630,
+    html: `<div style="display:flex;flex-direction:column;justify-content:space-between;width:100vw;height:100vh;padding:72px 84px;background:linear-gradient(135deg, #111827, #312e81);">
+      <div style="display:flex;flex-direction:row;justify-content:space-between;align-items:center;width:100%;">
+        <div style="display:flex;padding:8px 16px;background-color:#a5b4fc2b;border:1px solid #a5b4fc66;border-radius:99px;">
+          <span style="font-family:mono;font-size:15px;color:#c7d2fe;text-transform:uppercase;">PER-REQUEST HTML</span>
+        </div>
+        <img data-sprite="spark" style="width:24px;height:24px;" />
+      </div>
+      <div style="display:flex;flex-direction:column;gap:20px;width:100%;">
+        <h1 data-max-lines="2" data-size-steps="52,44" data-ellipsis="true" style="font-family:newsreader;font-size:60px;color:#f9fafb;width:100%;">Arbitrary HTML/CSS inside 10 ms CPU</h1>
+        <p data-max-lines="3" style="font-family:jakarta;font-size:25px;color:#d1d5db;width:92%;">Parsed directly to BOGF Mini-Flex IR at request time. Zero Resvg, zero Yoga, zero template.bin.</p>
+      </div>
+      <div style="display:flex;flex-direction:row;justify-content:space-between;align-items:center;width:100%;">
+        <pill-list data-items="HTML -> BOGF,Linear Gradient,₹ € £,0 B growth" data-baseline-offset="20" style="display:flex;flex-wrap:wrap;gap:10px;height:30px;" data-pill-style="font-family:mono;font-size:15px;color:#e0e7ff;background-color:#1e1b4b;border:1px solid #4338ca;border-radius:6px;padding:0 12px;" />
+        <span style="font-family:mono;font-size:16px;color:#9ca3af;">blood-og.dev</span>
+      </div>
+    </div>`,
+  },
+  {
+    name: "dyn-split",
+    width: 1200,
+    height: 630,
+    html: `<div style="display:flex;flex-direction:row;width:100vw;height:100vh;padding:64px;gap:48px;align-items:center;background:linear-gradient(135deg, #0f172a, #1e3a8a);">
+      <div style="display:flex;flex-direction:column;flex-grow:1;gap:18px;">
+        <div style="display:flex;padding:6px 14px;background-color:#38bdf833;border:1px solid #38bdf888;border-radius:99px;">
+          <span style="font-family:mono;font-size:15px;color:#bae6fd;text-transform:uppercase;">SPLIT FLEX LAYOUT</span>
+        </div>
+        <h1 data-max-lines="2" style="font-family:newsreader;font-size:52px;color:#f8fafc;">Two-column dynamic card with flexGrow</h1>
+        <p data-max-lines="3" style="font-family:jakarta;font-size:25px;color:#cbd5e1;">No pre-compiled layout. Swap columns, cards, gradients, and dimensions on every request.</p>
+      </div>
+      <div style="display:flex;flex-direction:column;width:300px;padding:28px;gap:14px;background-color:#0f172a99;border:1px solid #60a5fa66;border-radius:16px;">
+        <img data-sprite="spark" style="width:24px;height:24px;" />
+        <span style="font-family:mono;font-size:16px;color:#7dd3fc;">Workers Free</span>
+        <span style="font-family:newsreader;font-size:44px;color:#ffffff;">~3 ms</span>
+        <span style="font-family:jakarta;font-size:25px;color:#94a3b8;">0 B growth · ₹0</span>
+      </div>
+    </div>`,
+  },
+  {
+    name: "dyn-compact",
+    width: 800,
+    height: 420,
+    html: `<div style="display:flex;flex-direction:column;justify-content:space-between;width:100%;height:100%;padding:48px;background:linear-gradient(180deg, #fffdf9, #f5e6dc);">
+      <div style="display:flex;flex-direction:row;align-items:center;gap:12px;">
+        <img data-sprite="verified" style="width:24px;height:24px;border-radius:12px;" />
+        <span style="font-family:mono;font-size:16px;color:#a93511;text-transform:uppercase;">DYNAMIC 800×420</span>
+      </div>
+      <h1 data-max-lines="2" style="font-family:newsreader;font-size:44px;color:#181615;">Per-request width & height with vertical gradient</h1>
+      <pill-list data-items="800×420,No template.bin,Pure Blood" data-baseline-offset="20" style="display:flex;flex-wrap:wrap;gap:10px;height:30px;" data-pill-style="font-family:mono;font-size:15px;color:#181615;background-color:#fffdf9;border:1px solid #ded7ca;border-radius:6px;padding:0 12px;" />
+    </div>`,
+  },
+];
+
+const dynMemBefore = htmlRenderer.memoryBytes();
+console.log(`\nDynamic per-request HTML/CSS mode (no template.bin, pre-baked atlas only):`);
+for (const d of DYN_SAMPLES) {
+  const res = new ImageResponse(d.html, {
+    renderer: htmlRenderer,
+    width: d.width,
+    height: d.height,
+    timingHeaders: true,
+  });
+  const png = new Uint8Array(await res.arrayBuffer());
+  verifyPngRgb(png, d.width, d.height, d.name);
+  const outPath = `dist/v2-${d.name}.png`;
+  fs.writeFileSync(outPath, png);
+  console.log(
+    `  ${d.name.padEnd(12)}: ${png.length.toLocaleString().padStart(7)} B  (${d.width}x${d.height}, ${res.headers.get("x-blood-og-nodes")} nodes, ${res.headers.get("x-blood-og-ir-bytes")} B IR, PASS -> ${outPath})`,
+  );
+}
+for (let i = 0; i < 20; i++) {
+  const d = DYN_SAMPLES[i % DYN_SAMPLES.length];
+  htmlRenderer.render(d.html, { width: d.width, height: d.height });
+}
+const dynTimes = [];
+for (let i = 0; i < 120; i++) {
+  const d = DYN_SAMPLES[i % DYN_SAMPLES.length];
+  const t0 = performance.now();
+  htmlRenderer.render(d.html, { width: d.width, height: d.height });
+  dynTimes.push(performance.now() - t0);
+}
+const dynMemAfter = htmlRenderer.memoryBytes();
+const ds = stats(dynTimes);
+console.log(`Linear memory (HTML): ${(dynMemBefore / 1024).toFixed(0)} KB -> ${(dynMemAfter / 1024).toFixed(0)} KB (growth: ${dynMemAfter - dynMemBefore} B)`);
+console.log(
+  `Dynamic HTML warm (120 iters): median=${ds.median.toFixed(3)} ms  p95=${ds.p95.toFixed(3)} ms  min=${ds.min.toFixed(3)} ms  max=${ds.max.toFixed(3)} ms`,
 );

@@ -1,6 +1,10 @@
 // blood-og v2 runtime (Cloudflare Workers, Node, Bun compatible — zero Node built-ins)
+import { compileHtmlToRuntimeIR } from "./ir-compiler.js";
+
+export { compileHtmlToRuntimeIR };
 
 const DEFAULT_PAYLOAD_CAP = 256 * 1024;
+const DEFAULT_MANIFEST_CAP = 16 * 1024;
 const OUT_CAP_EXTRA = 64 * 1024;
 const CRC_TABLE_U32 = 256;
 const HASH_U32 = 8192;
@@ -137,7 +141,6 @@ function encodePayload(meta, values, styles, debug, payloadCap) {
     }
   }
 
-  // Encode per-node style/visibility overrides (8 B each)
   const overrides = [];
   if (styles && typeof styles === "object") {
     for (const [nodeName, ov] of Object.entries(styles)) {
@@ -206,6 +209,7 @@ function encodePayload(meta, values, styles, debug, payloadCap) {
 }
 
 const rendererCache = new WeakMap();
+const htmlRendererCache = new WeakMap();
 
 /**
  * Create a reusable Blood Wasm v2 OG renderer bound to a compiled template.
@@ -316,6 +320,159 @@ export function createRenderer(compiled, options = {}) {
   };
 }
 
+/**
+ * Create a reusable dynamic HTML/CSS -> Mini-Flex IR renderer.
+ * Accepts arbitrary per-request HTML strings and dynamic `width`/`height`
+ * (up to `maxWidth x maxHeight`) with zero Wasm linear-memory growth after init.
+ *
+ * Works with a pre-baked `atlas.bin` + `meta` (with `meta.fonts`), and an
+ * optional static `template.bin` chrome (when omitted, Blood renders solid or
+ * 2-stop CSS `linear-gradient` backgrounds directly with zero Resvg).
+ */
+export function createHtmlRenderer(config) {
+  const wasmModule = config.wasm;
+  const atlasBytes = toUint8Array(config.atlas);
+  const templateBytes = config.template ? toUint8Array(config.template) : null;
+  const meta = config.meta;
+
+  const maxWidth = config.maxWidth ?? meta?.width ?? 1200;
+  const maxHeight = config.maxHeight ?? meta?.height ?? 630;
+  const bandHeight = config.bandHeight ?? meta?.bandHeight ?? 16;
+  const maxBandCount = Math.ceil(maxHeight / bandHeight);
+  const maxNodes = config.maxNodes ?? 128;
+  const maxSlots = config.maxSlots ?? 64;
+  const maxManifestBytes = config.maxManifestBytes ?? DEFAULT_MANIFEST_CAP;
+  const maxPayloadBytes = config.maxPayloadBytes ?? DEFAULT_PAYLOAD_CAP;
+
+  const maxRowBytes = maxWidth * 3;
+  const maxRowStride = maxRowBytes + 1;
+  const rawLen = maxHeight * maxRowBytes;
+  const bandBufLen = bandHeight * maxRowStride;
+  const outCap = Math.ceil(rawLen * 1.16) + OUT_CAP_EXTRA;
+  const scratchU32 = Math.max(128, maxNodes * 13 + maxBandCount + maxSlots * 3);
+
+  const instance = new WebAssembly.Instance(wasmModule, {});
+  const e = instance.exports;
+  if (typeof e.__wasm_call_ctors === "function") e.__wasm_call_ctors();
+
+  const alloc = (bytes) => {
+    const ptr = e.blood_alloc(Math.max(16, bytes), 16) >>> 0;
+    if (ptr === 0) throw new Error(`blood_alloc(${bytes}) failed`);
+    return ptr;
+  };
+
+  const rawPtr = alloc(rawLen);
+  const tplLen = templateBytes ? templateBytes.length : 0;
+  const tplPtr = alloc(tplLen);
+  const atlasPtr = alloc(atlasBytes.length);
+  const manifestPtr = alloc(maxManifestBytes);
+  const payloadPtr = alloc(maxPayloadBytes);
+  const outPtr = alloc(outCap);
+  const crcPtr = alloc(CRC_TABLE_U32 * 4);
+  const hashPtr = alloc(HASH_U32 * 4);
+  const scratchPtr = alloc(scratchU32 * 4);
+  const bandBufPtr = alloc(bandBufLen);
+
+  if (templateBytes) {
+    new Uint8Array(e.memory.buffer, tplPtr, templateBytes.length).set(templateBytes);
+  }
+  new Uint8Array(e.memory.buffer, atlasPtr, atlasBytes.length).set(atlasBytes);
+  e.og_init_crc_table(crcPtr, CRC_TABLE_U32);
+
+  let coldFlag = true;
+
+  return {
+    memoryBytes() {
+      return e.memory.buffer.byteLength;
+    },
+    render(html, renderOpts = {}) {
+      const wasCold = coldFlag;
+      coldFlag = false;
+
+      const width = renderOpts.width ?? meta?.width ?? maxWidth;
+      const height = renderOpts.height ?? meta?.height ?? maxHeight;
+      if (width <= 0 || height <= 0 || width > maxWidth || height > maxHeight) {
+        throw new Error(
+          `blood-og: dimensions ${width}x${height} exceed renderer max ${maxWidth}x${maxHeight}`,
+        );
+      }
+
+      const useTemplate = Boolean(
+        templateBytes &&
+          renderOpts.useTemplate !== false &&
+          width === meta?.width &&
+          height === meta?.height,
+      );
+
+      const compiled = compileHtmlToRuntimeIR(html, {
+        meta,
+        width,
+        height,
+        bandHeight,
+        debugColor: renderOpts.debugColor ?? "#38bdf8",
+        solidBg: !useTemplate,
+        debug: Boolean(renderOpts.debug),
+        values: renderOpts.values ?? {},
+      });
+
+      if (compiled.nodeCount > maxNodes) {
+        throw new Error(
+          `blood-og: HTML node count (${compiled.nodeCount}) exceeds maxNodes (${maxNodes})`,
+        );
+      }
+      if (compiled.slotCount > maxSlots) {
+        throw new Error(
+          `blood-og: HTML slot count (${compiled.slotCount}) exceeds maxSlots (${maxSlots})`,
+        );
+      }
+      if (compiled.manifest.length > maxManifestBytes) {
+        throw new Error(
+          `blood-og: IR manifest (${compiled.manifest.length} B) exceeds maxManifestBytes (${maxManifestBytes} B)`,
+        );
+      }
+      if (compiled.payload.length > maxPayloadBytes) {
+        throw new Error(
+          `blood-og: payload (${compiled.payload.length} B) exceeds maxPayloadBytes (${maxPayloadBytes} B)`,
+        );
+      }
+
+      new Uint8Array(e.memory.buffer, manifestPtr, compiled.manifest.length).set(compiled.manifest);
+      new Uint8Array(e.memory.buffer, payloadPtr, compiled.payload.length).set(compiled.payload);
+
+      const len =
+        e.og_render(
+          rawPtr,
+          rawLen,
+          tplPtr,
+          useTemplate ? tplLen : 0,
+          atlasPtr,
+          atlasBytes.length,
+          manifestPtr,
+          compiled.manifest.length,
+          payloadPtr,
+          compiled.payload.length,
+          outPtr,
+          outCap,
+          crcPtr,
+          CRC_TABLE_U32,
+          hashPtr,
+          HASH_U32,
+          scratchPtr,
+          scratchU32,
+          bandBufPtr,
+          bandBufLen,
+        ) >>> 0;
+
+      if (len === 0) {
+        throw new Error("blood-og: dynamic HTML og_render returned 0");
+      }
+
+      const png = new Uint8Array(e.memory.buffer, outPtr, len).slice();
+      return { png, cold: wasCold, nodeCount: compiled.nodeCount, irBytes: compiled.manifest.length };
+    },
+  };
+}
+
 function getCachedRenderer(compiled) {
   let cached = rendererCache.get(compiled);
   if (!cached) {
@@ -325,18 +482,67 @@ function getCachedRenderer(compiled) {
   return cached;
 }
 
+function getCachedHtmlRenderer(options) {
+  const key = options.atlas ?? options.compiled;
+  let cached = htmlRendererCache.get(key);
+  if (!cached) {
+    cached = createHtmlRenderer(
+      options.compiled
+        ? {
+            wasm: options.compiled.wasm,
+            atlas: options.compiled.atlas,
+            template: options.useTemplate ? options.compiled.template : null,
+            meta: options.compiled.meta,
+            maxWidth: options.maxWidth,
+            maxHeight: options.maxHeight,
+          }
+        : options,
+    );
+    htmlRendererCache.set(key, cached);
+  }
+  return cached;
+}
+
 /**
  * Drop-in Response subclass with `workers-og`-inspired ergonomics and defaults.
- * Renders a pre-compiled `blood-og` v2 template into a 24-bit RGB truecolor PNG
- * using Mini-Flex IR layout + dirty-band Porter-Duff compositing.
+ *
+ * Supports two modes sharing the same Blood `wasm32` engine:
+ *   1. Compiled template mode: `new ImageResponse(compiled, values, options)`
+ *   2. Dynamic HTML/CSS mode:  `new ImageResponse(htmlString, options)`
  */
 export class ImageResponse extends Response {
-  constructor(compiled, values = {}, options = {}) {
-    const renderer = options.renderer ?? getCachedRenderer(compiled);
-    const { png, cold } = renderer.render(values, {
-      debug: options.debug,
-      styles: options.styles,
-    });
+  constructor(input, valuesOrOptions = {}, maybeOptions = undefined) {
+    let png;
+    let cold;
+    let options;
+    let extraMeta = null;
+
+    if (typeof input === "string") {
+      // Dynamic per-request HTML/CSS -> Mini-Flex IR mode
+      options = valuesOrOptions ?? {};
+      const renderer = options.renderer ?? getCachedHtmlRenderer(options);
+      const res = renderer.render(input, {
+        width: options.width,
+        height: options.height,
+        debug: options.debug,
+        debugColor: options.debugColor,
+        values: options.values,
+        useTemplate: options.useTemplate,
+      });
+      png = res.png;
+      cold = res.cold;
+      extraMeta = { irBytes: res.irBytes, nodeCount: res.nodeCount };
+    } else {
+      // Compiled template mode
+      options = maybeOptions ?? {};
+      const renderer = options.renderer ?? getCachedRenderer(input);
+      const res = renderer.render(valuesOrOptions ?? {}, {
+        debug: options.debug,
+        styles: options.styles,
+      });
+      png = res.png;
+      cold = res.cold;
+    }
 
     const headers = new Headers(options.headers);
     if (!headers.has("content-type")) {
@@ -353,6 +559,10 @@ export class ImageResponse extends Response {
     if (options.timingHeaders) {
       headers.set("x-blood-og-cold", cold ? "1" : "0");
       headers.set("x-blood-og-bytes", String(png.length));
+      if (extraMeta) {
+        headers.set("x-blood-og-nodes", String(extraMeta.nodeCount));
+        headers.set("x-blood-og-ir-bytes", String(extraMeta.irBytes));
+      }
     }
 
     super(png, {
