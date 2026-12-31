@@ -72,6 +72,44 @@ export default {
 
 `ImageResponse` defaults to `content-type: image/png` and `cache-control: public, immutable, no-transform, max-age=31536000` (switched to `no-cache, no-store` when `debug: true` unless overridden).
 
+### Vite plugin (`cf-og/vite`)
+
+If your Cloudflare Worker uses Vite, `cf-og/vite` builds and caches the atlas automatically (with HMR invalidation) and exposes a pre-bound `virtual:cf-og` module (zero runtime dependency on `vite`):
+
+```js
+// vite.config.ts
+import { cfOg } from "cf-og/vite";
+
+export default {
+  plugins: [
+    cfOg({
+      fonts: {
+        sans: "./fonts/inter-regular.woff",
+        mono: "./fonts/ibm-plex-mono.woff",
+      },
+    }),
+  ],
+};
+```
+
+```js
+// src/index.ts
+import { ImageResponse } from "virtual:cf-og";
+
+export default {
+  async fetch() {
+    return new ImageResponse(
+      `<div style="display:flex;width:100vw;height:100vh;padding:72px;background:#0f172a;color:#f8fafc;">
+         <h1 style="font-family:sans;font-size:44px;">Hello from Vite + cf-og</h1>
+       </div>`,
+      { width: 1200, height: 630 },
+    );
+  },
+};
+```
+
+When `fontSlots` is omitted, `cf-og/vite` generates slots at `16`, `20`, `24`, `32`, `44`, and `60px` per font family. Pass `config: "./og.config.mjs"` or `template: { ... }` to also export `compiled` and `templateRenderer`. See [examples/vite/](./examples/vite/) for a complete starter template.
+
 ### Optional: Compiled template fast path (`template.bin`)
 
 If you have heavy static backgrounds (radial gradients, drop shadows, SVG logos, or `1200×630` diagonal gradients) and need to stay strictly under Cloudflare Workers Free's **10 ms CPU limit** (`3–6 ms` warm median CPU), pre-compile a template at build time:

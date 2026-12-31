@@ -40,6 +40,10 @@
       "types": "./dist/build.d.ts",
       "import": "./dist/build.js"
     },
+    "./vite": {
+      "types": "./dist/vite.d.ts",
+      "import": "./dist/vite.js"
+    },
     "./wasm": "./dist/cf_og.wasm"
   },
   "files": [
