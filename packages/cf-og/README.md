@@ -82,9 +82,8 @@ When `background` is configured, requests whose `width × height` match the back
 
 | Option | Default | Description |
 |---|---|---|
-| `fonts` | bundled Bitter 600 as `serif` | Map of family name → file path, `Uint8Array`, or `ArrayBuffer`. Passing it replaces the default font. |
+| `fonts` | bundled Bitter 600 as `serif` | Map of family name → file path, `Uint8Array`, `ArrayBuffer`, or `{ src, weight?, sizes?, lineHeight?, letterSpacing? }` (default sizes: `16/20/24/32/44/60px`). Passing it replaces the default font. |
 | `background` | — | SVG file path, raw SVG string, or UTF-8 bytes pre-rasterized into the dirty-band fast path. |
-| `fontSlots` | `16/20/24/32/44/60px` per family | Explicit `{ font, size, weight, lineHeight, letterSpacing }` slots. |
 | `fallbackFonts` | — | Extra fonts for glyphs missing from primary fonts (e.g. `₹`, accented Latin). |
 | `sprites` | — | Map of sprite name → SVG string, `{ svg, width }`, or raw RGBA image data. |
 | `codepoints` | ASCII + currency + Latin-1 | Explicit Unicode codepoints to bake into the font atlas. |

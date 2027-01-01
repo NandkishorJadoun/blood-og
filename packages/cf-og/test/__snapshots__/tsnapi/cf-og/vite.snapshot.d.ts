@@ -3,9 +3,8 @@
  */
 // #region Interfaces
 export interface CfOgPluginOptions {
-  fonts?: Record<string, FontInput>;
+  fonts?: Record<string, FontEntry>;
   background?: BackgroundInput;
-  fontSlots?: Record<string, FontSlotSpec>;
   fallbackFonts?: FontInput[];
   sprites?: Record<string, SpriteInput>;
   codepoints?: number[];
@@ -16,6 +15,13 @@ export interface CfOgPluginOptions {
   virtualModuleId?: string;
   wasmModule?: string;
   cacheDir?: string;
+}
+export interface FontFamilyConfig {
+  src: FontInput;
+  weight?: number;
+  sizes?: number[];
+  lineHeight?: number | ((_: number) => number);
+  letterSpacing?: number;
 }
 export interface PreparedCfOgAssets {
   hash: string;
@@ -56,6 +62,7 @@ export interface VitePluginLike {
 
 // #region Types
 export type BackgroundInput = string | Uint8Array | ArrayBuffer;
+export type FontEntry = FontInput | FontFamilyConfig;
 export type FontInput = string | Uint8Array | ArrayBuffer;
 // #endregion
 

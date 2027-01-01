@@ -587,6 +587,53 @@ interface SpriteEntryData {
   data: Uint8Array
 }
 
+interface AtlasSlotStats {
+  font: string
+  size: number
+  weight: number
+  glyphBytes: number
+  tableBytes: number
+  totalBytes: number
+}
+
+interface AtlasBuildStats {
+  rawBytes: number
+  gzipBytes: number
+  alphaBits: 4 | 8
+  spriteBytes: number
+  slots: AtlasSlotStats[]
+}
+
+function formatKb(bytes: number): string {
+  return `${(bytes / 1024).toFixed(1)} KB`
+}
+
+function logAtlasSummary(stats: AtlasBuildStats): void {
+  const sorted = [...stats.slots].sort((a, b) => b.totalBytes - a.totalBytes)
+  const lines = [
+    `[cf-og] atlas.bin: ${formatKb(stats.rawBytes)} raw / ${formatKb(stats.gzipBytes)} gzip (alphaBits: ${stats.alphaBits}, ${stats.slots.length} slot${stats.slots.length === 1
+      ? ''
+      : 's'})`,
+  ]
+  for (const s of sorted) {
+    const pct = stats.rawBytes > 0
+      ? ((s.totalBytes / stats.rawBytes) * 100).toFixed(1)
+      : '0.0'
+    lines.push(`  ${s.font} ${s.size}px w${s.weight}: ${formatKb(s.totalBytes)} (${pct}%)`)
+  }
+  if (stats.spriteBytes > 0) {
+    const pct = stats.rawBytes > 0
+      ? ((stats.spriteBytes / stats.rawBytes) * 100).toFixed(1)
+      : '0.0'
+    lines.push(`  sprites: ${formatKb(stats.spriteBytes)} (${pct}%)`)
+  }
+  if (stats.alphaBits === 8 && stats.rawBytes > 256 * 1024) {
+    lines.push('  tip: set alphaBits: 4 or trim unused large sizes to shrink atlas.bin')
+  }
+  // eslint-disable-next-line no-console
+  console.info(lines.join('\n'))
+}
+
 function buildAtlasV2({
   Resvg,
   fontSlots,
@@ -605,7 +652,7 @@ function buildAtlasV2({
   codepoints?: number[]
   alphaBits?: 4 | 8
   sprites?: SpriteEntryData[]
-}): Uint8Array {
+}): { atlas: Uint8Array, stats: AtlasBuildStats } {
   const sortedCps = [
     ...new Set(codepoints),
   ].sort((a, b) => a - b)
@@ -630,6 +677,7 @@ function buildAtlasV2({
   const glyphTableOff = fontTableOff + fontTableSize
 
   const pendingPixelOffsets: number[] = []
+  const slotStats: AtlasSlotStats[] = []
   let glyphCursor = 0
 
   for (let fi = 0; fi < fontSlots.length; fi++) {
@@ -661,6 +709,7 @@ function buildAtlasV2({
     const baselineY = Math.ceil(slot.size * 1.25) + 4
 
     let addedForFont = 0
+    let glyphBytesForFont = 0
     for (const cp of sortedCps) {
       let sfnt = primarySfnt
       let m = primaryM
@@ -763,6 +812,7 @@ function buildAtlasV2({
 
       const chunkIdx = pixelChunks.length
       pixelChunks.push(packed)
+      glyphBytesForFont += packed.length
       glyphEntries.push({
         cp,
         chunkIdx,
@@ -777,15 +827,27 @@ function buildAtlasV2({
     }
 
     fontTable.writeUInt32LE(addedForFont, ftOff + 16)
+    const tableBytes = FONT_ENTRY_SIZE + addedForFont * GLYPH_ENTRY_SIZE
+    slotStats.push({
+      font: slot.font,
+      size: slot.size,
+      weight: slot.weight ?? 400,
+      glyphBytes: glyphBytesForFont,
+      tableBytes,
+      totalBytes: glyphBytesForFont + tableBytes,
+    })
     glyphCursor += addedForFont
   }
 
   // Sprite entries (straight RGBA8)
   const spriteEntries: Array<{ id: number, chunkIdx: number, w: number, h: number }> = []
+  let spriteBytes = 0
   for (let i = 0; i < sprites.length; i++) {
     const sp = sprites[i]!
     const chunkIdx = pixelChunks.length
-    pixelChunks.push(Buffer.from(sp.data))
+    const buf = Buffer.from(sp.data)
+    pixelChunks.push(buf)
+    spriteBytes += buf.length + SPRITE_ENTRY_SIZE
     spriteEntries.push({
       id: i,
       chunkIdx,
@@ -842,7 +904,7 @@ function buildAtlasV2({
   header.writeUInt32LE(spriteTableOff, 24)
   header.writeUInt32LE(pixelDataOff, 28)
 
-  return new Uint8Array(
+  const atlas = new Uint8Array(
     Buffer.concat([
       header,
       fontTable,
@@ -851,6 +913,14 @@ function buildAtlasV2({
       ...pixelChunks,
     ]),
   )
+  const stats: AtlasBuildStats = {
+    rawBytes: atlas.length,
+    gzipBytes: zlib.gzipSync(atlas).length,
+    alphaBits: useAlpha8 ? 8 : 4,
+    spriteBytes,
+    slots: slotStats,
+  }
+  return { atlas, stats }
 }
 
 // ---------------------------------------------------------------------------
@@ -1001,7 +1071,7 @@ export async function compileTemplate(spec: TemplateSpec): Promise<CompiledAsset
   })
 
   // 6. Build sorted-codepoint Atlas v2 ("BOGA" v2)
-  const atlas = buildAtlasV2({
+  const { atlas, stats } = buildAtlasV2({
     Resvg,
     fontSlots: fontSlotList,
     fontSfntByName,
@@ -1011,6 +1081,7 @@ export async function compileTemplate(spec: TemplateSpec): Promise<CompiledAsset
     alphaBits,
     sprites: spriteList,
   })
+  logAtlasSummary(stats)
 
   const spritesMeta: Record<string, number> = {}
   for (const [k, v] of spriteIndexByName.entries()) spritesMeta[k] = v
@@ -1223,7 +1294,7 @@ export async function buildFontAtlas(spec: {
       })
     }
   }
-  const atlas = buildAtlasV2({
+  const { atlas, stats } = buildAtlasV2({
     Resvg,
     fontSlots: fontSlotList,
     fontSfntByName,
@@ -1233,6 +1304,7 @@ export async function buildFontAtlas(spec: {
     alphaBits,
     sprites: spriteList,
   })
+  logAtlasSummary(stats)
   const meta: Partial<CompiledTemplateMeta> = {
     version: 2,
     colorMode: 'rgb',

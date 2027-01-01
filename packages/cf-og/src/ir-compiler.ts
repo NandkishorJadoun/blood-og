@@ -1519,7 +1519,7 @@ export function compileTreeToIR({
             ...new Set(fontCatalog.filter(f => f.font === matched.font).map(f => f.size)),
           ].sort((a, b) => a - b)
           emitWarning(
-            `cf-og: font-size ${roundedReq}px for "${matched.font}" is not baked; snapped to ${matched.size}px. Available sizes: ${availableSizes.join(', ')}px. Add it to fontSlots in your cfOg() config to render at exact size.`,
+            `cf-og: font-size ${roundedReq}px for "${matched.font}" is not baked; snapped to ${matched.size}px. Available sizes: ${availableSizes.join(', ')}px. Add it to fonts.${matched.font}.sizes in your cfOg() config to render at exact size.`,
           )
         }
       }

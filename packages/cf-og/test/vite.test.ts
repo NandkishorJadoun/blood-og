@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   cfOg,
   DEFAULT_FONT_FAMILY,
@@ -280,5 +280,79 @@ describe('cf-og/vite', () => {
     })
     expect(updated).toEqual([fakeMod])
     expect(invalidated).toEqual([fakeMod])
+  })
+
+  it('supports compact per-font sizes shorthand and logs atlas breakdown only on rebuild', async () => {
+    const root = makeTmpDir()
+    const cacheDir = path.join(root, 'cache')
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {})
+
+    try {
+      const first = await prepareCfOgAssets(
+        {
+          fonts: {
+            mono: {
+              src: monoFontPath,
+              weight: 500,
+              sizes: [16, 32],
+              lineHeight: size => Math.round(size * 1.4),
+              letterSpacing: -0.02,
+            },
+          },
+          cacheDir,
+          codepoints: [0x20, 0x41, 0x42],
+        },
+        root,
+      )
+      expect(first.cacheHit).toBe(false)
+      expect(first.meta.fonts).toEqual([
+        {
+          font: 'mono',
+          size: 16,
+          weight: 500,
+          lineHeight: 22,
+          letterSpacing: -0.02,
+        },
+        {
+          font: 'mono',
+          size: 32,
+          weight: 500,
+          lineHeight: 45,
+          letterSpacing: -0.02,
+        },
+      ])
+      expect(infoSpy).toHaveBeenCalledTimes(1)
+      const logOutput = String(infoSpy.mock.calls[0]?.[0] ?? '')
+      expect(logOutput).toContain('[cf-og] atlas.bin:')
+      expect(logOutput).toContain('raw /')
+      expect(logOutput).toContain('gzip')
+      expect(logOutput).toContain('mono 32px w500:')
+      expect(logOutput).toContain('mono 16px w500:')
+      expect(logOutput.indexOf('mono 32px w500:')).toBeLessThan(logOutput.indexOf('mono 16px w500:'))
+
+      infoSpy.mockClear()
+      const second = await prepareCfOgAssets(
+        {
+          fonts: {
+            mono: {
+              src: monoFontPath,
+              weight: 500,
+              sizes: [16, 32],
+              lineHeight: size => Math.round(size * 1.4),
+              letterSpacing: -0.02,
+            },
+          },
+          cacheDir,
+          codepoints: [0x20, 0x41, 0x42],
+        },
+        root,
+      )
+      expect(second.cacheHit).toBe(true)
+      expect(second.hash).toBe(first.hash)
+      expect(infoSpy).not.toHaveBeenCalled()
+    }
+    finally {
+      infoSpy.mockRestore()
+    }
   })
 })
