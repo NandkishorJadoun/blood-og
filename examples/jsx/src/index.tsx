@@ -59,7 +59,7 @@ export default {
           {subtitle}
         </p>
       </div>,
-      { width: 1200, height: 630, timingHeaders: true },
+      { width: 1200, height: 630 },
     );
   },
 };

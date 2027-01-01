@@ -14,7 +14,7 @@ export default {
          <h1 style="font-family:newsreader;font-size:44px;color:#f8fafc;-webkit-line-clamp:2;text-overflow:ellipsis;">${title}</h1>
          <p style="font-family:jakarta;font-size:24px;color:#cbd5e1;-webkit-line-clamp:3;">${subtitle}</p>
        </div>`,
-      { width: 1200, height: 630, timingHeaders: true },
+      { width: 1200, height: 630 },
     );
   },
 };
