@@ -18,6 +18,6 @@ Planned follow-ups to bring `cf-og` closer to [`workers-og`](https://github.com/
 ## Later
 
 - [ ] Scaled glyph rendering (high-res or SDF/MSDF atlas) so arbitrary `font-size` values don't snap to the nearest pre-baked slot
-- [ ] Opt-in `<img src="data:image/png;base64,...">` decoding helper beyond `data-sprite`
+- [ ] Opt-in `<img src="data:image/png;base64,...">` decoding helper
 - [ ] Optional `cf-og/jsx-runtime` subpath (React/Preact/Hono JSX input already works in `ImageResponse`)
 - [ ] Optional `cf-og/rspack` adapter reusing `prepareCfOgAssets()` and `generateVirtualModuleSource()` from `cf-og/vite`
