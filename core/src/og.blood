@@ -1606,9 +1606,13 @@ pub fn og_render(
     if raw.len() < raw_len || band_buf.len() < band_h * row_stride
         || (has_tpl && template.len() < tpl_raw_off + raw_len)
         || manifest.len() < str_table_off
-        || scratch.len() < needed_scratch
-        || out.len() < raw_len + 8192 {
+        || scratch.len() < needed_scratch {
         return 0u32
+    }
+    // Minimum space for PNG header (33) + IDAT header (8) + zlib hdr (2)
+    // + final stored block (5) + adler32 (4) + IDAT CRC (4) + IEND (12).
+    if out.len() < 128 {
+        return 0xFFFFFFFFu32
     }
 
     // -----------------------------------------------------------------------
@@ -2409,9 +2413,11 @@ pub fn og_render(
     out[p] = 0x78u8
     out[p + 1] = 0x01u8
 
-    let (wp_after_bands, combined_adler) = loop (b: u64 = 0, wp: u64 = p + 2, adler: u32 = 1u32) {
+    // Reserve 25 bytes at the end for final stored block (5) + adler32 (4) + IDAT CRC (4) + IEND (12).
+    let out_limit = out.len() - 25
+    let (wp_after_bands, combined_adler, overflowed) = loop (b: u64 = 0, wp: u64 = p + 2, adler: u32 = 1u32) {
         if b >= band_count {
-            break (wp, adler)
+            break (wp, adler, false)
         }
         let (y_start, y_count) = if has_tpl {
             let be = tpl_band_off + b * BAND_ENTRY_SIZE
@@ -2428,6 +2434,9 @@ pub fn og_render(
             let be = tpl_band_off + b * BAND_ENTRY_SIZE
             let def_off = rd_u32_le(template, be).to_u64()
             let def_len = rd_u32_le(template, be + 4).to_u64()
+            if wp + def_len > out_limit {
+                break (wp, adler, true)
+            }
             let b_adler_clean = rd_u32_le(template, be + 8)
             let src = tpl_deflate_off + def_off
             for i in 0u64..def_len {
@@ -2436,6 +2445,11 @@ pub fn og_render(
             let next_adler = adler32_combine(adler, b_adler_clean, band_raw_len)
             continue(b + 1, wp + def_len, next_adler)
         } else if scratch[dirty_base + b] == 0u32 {
+            // Worst-case fixed-Huffman DEFLATE output: <= 9 bits/byte + header/EOB/sync-flush (<= 7 B).
+            let max_band_out = band_raw_len + ((band_raw_len + 7) >> 3) + 16
+            if wp + max_band_out > out_limit {
+                break (wp, adler, true)
+            }
             // CLEAN BAND (template-less solid/gradient mode): fill band_buf directly without touching raw[]
             for r in 0u64..y_count {
                 let dst_row = r * row_stride
@@ -2447,6 +2461,11 @@ pub fn og_render(
             let next_adler = adler32_combine(adler, b_adler, band_raw_len)
             continue(b + 1, nwp, next_adler)
         } else {
+            // Worst-case fixed-Huffman DEFLATE output: <= 9 bits/byte + header/EOB/sync-flush (<= 7 B).
+            let max_band_out = band_raw_len + ((band_raw_len + 7) >> 3) + 16
+            if wp + max_band_out > out_limit {
+                break (wp, adler, true)
+            }
             // DIRTY BAND: filter rows into band_buf, compute band Adler-32, deflate with sync-flush
             for r in 0u64..y_count {
                 let dst_row = r * row_stride
@@ -2471,6 +2490,9 @@ pub fn og_render(
             let next_adler = adler32_combine(adler, b_adler, band_raw_len)
             continue(b + 1, nwp, next_adler)
         }
+    }
+    if overflowed {
+        return 0xFFFFFFFFu32
     }
 
     // Final empty stored block (BFINAL=1, BTYPE=00, LEN=0, NLEN=0xFFFF)

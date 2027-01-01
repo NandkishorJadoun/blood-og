@@ -43,6 +43,9 @@ export interface HtmlRenderResult {
   cold: boolean
   nodeCount: number
   irBytes: number
+  initMs: number
+  compileMs: number
+  renderMs: number
   warnings?: string[]
 }
 
@@ -131,7 +134,9 @@ interface BloodOgWasmExports {
 
 const DEFAULT_PAYLOAD_CAP = 256 * 1024
 const DEFAULT_MANIFEST_CAP = 16 * 1024
+const INITIAL_OUT_CAP = 256 * 1024
 const OUT_CAP_EXTRA = 64 * 1024
+const OUT_OVERFLOW = 0xFFFFFFFF
 const CRC_TABLE_U32 = 256
 const HASH_U32 = 8192
 
@@ -146,18 +151,26 @@ function toUint8Array(input: Uint8Array | ArrayBuffer | ArrayBufferView): Uint8A
   throw new TypeError('Expected Uint8Array, ArrayBuffer, or TypedArray')
 }
 
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
+}
+
 const htmlRendererCache = new WeakMap<object, HtmlOgRenderer>()
 
 /**
  * Create a reusable dynamic HTML/CSS -> Mini-Flex IR renderer.
  * Accepts arbitrary per-request HTML strings and dynamic `width`/`height`
- * (up to `maxWidth x maxHeight`) with zero Wasm linear-memory growth after init.
+ * (up to `maxWidth x maxHeight`). Allocates a 256 KB output buffer up front
+ * and only grows once to the worst-case cap if a rendered PNG overflows it.
  *
  * When `template` (`template.bin`) is supplied and request dimensions match
  * `meta.width x meta.height`, rendering automatically uses the pre-compressed
  * dirty-band fast path unless `useTemplate: false` is passed.
  */
 export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
+  const initStart = nowMs()
   const wasmModule = config.wasm
   const atlasBytes = toUint8Array(config.atlas)
   const templateBytes = config.template
@@ -178,7 +191,8 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
   const maxRowStride = maxRowBytes + 1
   const rawLen = maxHeight * maxRowBytes
   const bandBufLen = bandHeight * maxRowStride
-  const outCap = Math.ceil(rawLen * 1.16) + OUT_CAP_EXTRA
+  const maxOutCap = Math.ceil(rawLen * 1.16) + OUT_CAP_EXTRA
+  let outCap = Math.min(maxOutCap, INITIAL_OUT_CAP)
   const scratchU32 = Math.max(128, maxNodes * 13 + maxBandCount + maxSlots * 3)
 
   const instance = new WebAssembly.Instance(wasmModule, {})
@@ -199,17 +213,18 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
   const atlasPtr = alloc(atlasBytes.length)
   const manifestPtr = alloc(maxManifestBytes)
   const payloadPtr = alloc(maxPayloadBytes)
-  const outPtr = alloc(outCap)
   const crcPtr = alloc(CRC_TABLE_U32 * 4)
   const hashPtr = alloc(HASH_U32 * 4)
   const scratchPtr = alloc(scratchU32 * 4)
   const bandBufPtr = alloc(bandBufLen)
+  let outPtr = alloc(outCap)
 
   if (templateBytes) {
     new Uint8Array(e.memory.buffer, tplPtr, templateBytes.length).set(templateBytes)
   }
   new Uint8Array(e.memory.buffer, atlasPtr, atlasBytes.length).set(atlasBytes)
   e.og_init_crc_table(crcPtr, CRC_TABLE_U32)
+  const initMs = nowMs() - initStart
 
   let coldFlag = true
   const emittedWarnings = new Set<string>()
@@ -251,6 +266,7 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
         && height === meta?.height,
       )
 
+      const compileStart = nowMs()
       const compileOpts: CompileHtmlRuntimeOptions = {
         meta,
         width,
@@ -265,6 +281,7 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
       const compiled = typeof input === 'string'
         ? compileHtmlToRuntimeIR(input, compileOpts)
         : compileVNodeToRuntimeIR(input, compileOpts)
+      const compileMs = nowMs() - compileStart
 
       if (compiled.nodeCount > maxNodes) {
         throw new Error(
@@ -287,43 +304,57 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
         )
       }
 
+      const renderStart = nowMs()
       new Uint8Array(e.memory.buffer, manifestPtr, compiled.manifest.length).set(compiled.manifest)
       new Uint8Array(e.memory.buffer, payloadPtr, compiled.payload.length).set(compiled.payload)
 
-      const len
-        = e.og_render(
-          rawPtr,
-          rawLen,
-          tplPtr,
-          useTemplate ? tplLen : 0,
-          atlasPtr,
-          atlasBytes.length,
-          manifestPtr,
-          compiled.manifest.length,
-          payloadPtr,
-          compiled.payload.length,
-          outPtr,
-          outCap,
-          crcPtr,
-          CRC_TABLE_U32,
-          hashPtr,
-          HASH_U32,
-          scratchPtr,
-          scratchU32,
-          bandBufPtr,
-          bandBufLen,
-        ) >>> 0
+      const runRender = (): number => e.og_render(
+        rawPtr,
+        rawLen,
+        tplPtr,
+        useTemplate ? tplLen : 0,
+        atlasPtr,
+        atlasBytes.length,
+        manifestPtr,
+        compiled.manifest.length,
+        payloadPtr,
+        compiled.payload.length,
+        outPtr,
+        outCap,
+        crcPtr,
+        CRC_TABLE_U32,
+        hashPtr,
+        HASH_U32,
+        scratchPtr,
+        scratchU32,
+        bandBufPtr,
+        bandBufLen,
+      ) >>> 0
+
+      let len = runRender()
+      if (len === OUT_OVERFLOW && outCap < maxOutCap) {
+        outCap = maxOutCap
+        outPtr = alloc(outCap)
+        len = runRender()
+      }
 
       if (len === 0) {
         throw new Error('cf-og: dynamic HTML og_render returned 0')
       }
+      if (len === OUT_OVERFLOW) {
+        throw new Error(`cf-og: rendered PNG exceeded max output buffer (${outCap} B)`)
+      }
 
       const png = new Uint8Array(e.memory.buffer, outPtr, len).slice()
+      const renderMs = nowMs() - renderStart
       return {
         png,
         cold: wasCold,
         nodeCount: compiled.nodeCount,
         irBytes: compiled.manifest.length,
+        initMs,
+        compileMs,
+        renderMs,
         warnings: compiled.warnings,
       }
     },
@@ -391,6 +422,19 @@ export class ImageResponse extends Response {
       headers.set('x-cf-og-bytes', String(res.png.length))
       headers.set('x-cf-og-nodes', String(res.nodeCount))
       headers.set('x-cf-og-ir-bytes', String(res.irBytes))
+      if (res.cold) {
+        headers.set('x-cf-og-init-ms', res.initMs.toFixed(2))
+      }
+      headers.set('x-cf-og-compile-ms', res.compileMs.toFixed(2))
+      headers.set('x-cf-og-render-ms', res.renderMs.toFixed(2))
+      const serverTiming = [
+        ...(res.cold
+          ? [`init;dur=${res.initMs.toFixed(2)}`]
+          : []),
+        `compile;dur=${res.compileMs.toFixed(2)}`,
+        `render;dur=${res.renderMs.toFixed(2)}`,
+      ].join(', ')
+      headers.append('server-timing', serverTiming)
     }
 
     super(res.png, {
