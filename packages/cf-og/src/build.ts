@@ -591,8 +591,6 @@ interface AtlasSlotStats {
   font: string
   size: number
   weight: number
-  glyphBytes: number
-  tableBytes: number
   totalBytes: number
 }
 
@@ -832,8 +830,6 @@ function buildAtlasV2({
       font: slot.font,
       size: slot.size,
       weight: slot.weight ?? 400,
-      glyphBytes: glyphBytesForFont,
-      tableBytes,
       totalBytes: glyphBytesForFont + tableBytes,
     })
     glyphCursor += addedForFont

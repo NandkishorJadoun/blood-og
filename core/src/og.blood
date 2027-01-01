@@ -4,7 +4,8 @@ namespace cf_og
 //
 // Zero Wasm imports and zero per-request heap allocations:
 //   - Caller allocates `raw` (W * H * 3 RGB), `band_buf` (band_h * (1 + W * 3)),
-//     `out` (worst-case deflated PNG), `crc_table` (256 u32), `hash` (8192 u32),
+//     `out` (256 KB initial PNG buffer; returns 0xFFFFFFFF if a PNG overflows it),
+//     `crc_table` (256 u32), `hash` (8192 u32),
 //     and `scratch` (layout + style + dirty band flags + slot index table)
 //     once per isolate via `blood_alloc`.
 //   - Immutable `template.bin` ("BOGT"), `atlas.bin` ("BOGA" v2), and

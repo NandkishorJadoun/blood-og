@@ -3,7 +3,7 @@
 Fast, standalone Open Graph PNG renderer for Cloudflare Workers with [`workers-og`](https://github.com/kvnang/workers-og)-like ergonomics, powered by a zero-import [Blood](https://blood-lang.org) → `wasm32` engine.
 
 - Zero runtime dependencies (runs on Cloudflare Workers, Node, and Bun)
-- Zero Wasm linear-memory growth after init
+- Zero Wasm linear-memory growth on normal renders (256 KB output buffer grows once only on overflow)
 - Dynamic per-request HTML or JSX with an optional pre-rasterized SVG `background` fast path for Cloudflare Workers Free's **10 ms CPU limit**
 
 See [docs/DESIGN.md](https://github.com/NandkishorJadoun/cf-og/blob/main/docs/DESIGN.md) for the architecture and binary format, and [examples/vite](https://github.com/NandkishorJadoun/cf-og/tree/main/examples/vite) for a starter project.
@@ -76,7 +76,7 @@ When `background` is configured, requests whose `width × height` match the back
 - `renderer` — pre-bound `HtmlOgRenderer` with `render(input, options?)` and `memoryBytes()`.
 - `wasm`, `atlas`, `meta` — generated assets; `template` is also exported when `background` is configured.
 
-`ImageResponse` options: `width`, `height`, `debug`, `debugColor`, `useTemplate`, `timingHeaders`, `status`, `statusText`, `headers`.
+`ImageResponse` options: `width`, `height`, `debug`, `debugColor`, `useTemplate`, `timingHeaders` (sets `x-cf-og-*` / `x-cf-og-*-ms` and `Server-Timing`), `status`, `statusText`, `headers`.
 
 ## `cfOg()` Options
 
