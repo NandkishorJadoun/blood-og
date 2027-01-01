@@ -5,7 +5,7 @@ import {
   compileVNodeToRuntimeIR,
 } from './ir-compiler.js'
 
-export { compileHtmlToRuntimeIR, compileVNodeToRuntimeIR }
+export { compileHtmlToRuntimeIR }
 export type {
   AtlasFontInfo,
   CompileHtmlRuntimeOptions,
@@ -358,8 +358,8 @@ function getCachedHtmlRenderer(options: HtmlImageResponseOptions): HtmlOgRendere
 }
 
 /**
- * Drop-in Response subclass for dynamic HTML/CSS or JSX/VNode Open Graph rendering:
- *   `new ImageResponse(htmlOrVNode, options)`
+ * Drop-in Response subclass for dynamic HTML or JSX Open Graph rendering:
+ *   `new ImageResponse(htmlOrJsx, options)`
  */
 export class ImageResponse extends Response {
   constructor(input: OgInput, options: HtmlImageResponseOptions = {}) {

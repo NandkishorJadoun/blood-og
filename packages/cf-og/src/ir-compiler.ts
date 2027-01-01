@@ -1141,7 +1141,7 @@ function normalizeVNodeList(vnode: OgVNode): Array<ElementNode | string> {
 }
 
 /**
- * Normalize a React / Preact / Hono JSX or plain VNode object into an `ElementNode` tree
+ * Normalize a JSX element (React / Preact / Hono) into an `ElementNode` tree
  * without hooks, state, or reconciler dependencies.
  */
 export function normalizeVNodeToElementNode(input: OgVNode): ElementNode {
@@ -2233,7 +2233,7 @@ export function compileHtmlToRuntimeIR(
 }
 
 /**
- * Compile a React / Preact / Hono JSX or plain VNode object directly into `BOGF` v2 IR + `BOGP` payload.
+ * Compile a JSX element (React / Preact / Hono) directly into `BOGF` v2 IR + `BOGP` payload.
  * Reuses the exact same Mini-Flex IR compiler as `compileHtmlToRuntimeIR` without HTML parsing.
  */
 export function compileVNodeToRuntimeIR(

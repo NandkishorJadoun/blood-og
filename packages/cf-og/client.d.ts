@@ -15,6 +15,7 @@ declare module 'virtual:cf-og' {
   // Present when using `background` in `cfOg(...)`
   export const template: Uint8Array
 
+  /** Render an HTML string or JSX element to a PNG Response. */
   export class ImageResponse extends BaseImageResponse {
     constructor(input: OgInput, options?: HtmlImageResponseOptions)
   }

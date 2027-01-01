@@ -7,7 +7,6 @@ export { CompiledTemplateMeta }
 export { CompileHtmlRuntimeOptions }
 export { CompileHtmlRuntimeResult }
 export { compileHtmlToRuntimeIR }
-export { compileVNodeToRuntimeIR }
 export { createHtmlRenderer }
 export { HtmlImageResponseOptions }
 export { HtmlOgRenderer }
