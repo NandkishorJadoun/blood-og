@@ -21,3 +21,4 @@ Planned follow-ups to bring `cf-og` closer to [`workers-og`](https://github.com/
 - [ ] Opt-in `<img src="data:image/png;base64,...">` decoding helper
 - [ ] Optional `cf-og/jsx-runtime` subpath (React/Preact/Hono JSX input already works in `ImageResponse`)
 - [ ] Optional `cf-og/rspack` adapter reusing `prepareCfOgAssets()` and `generateVirtualModuleSource()` from `cf-og/vite`
+- [ ] Optional Tailwind support (zero runtime cost on Workers): map a `tw` / `class` utility subset to inline styles, and optionally integrate with `tailwindcss` / `@tailwindcss/vite` at build time to resolve theme tokens (warning/ignoring unsupported classes like `grid`, shadows, radial gradients, or responsive breakpoints)
