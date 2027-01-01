@@ -216,7 +216,7 @@ export async function loadGoogleFont({
   family,
   weight = 400,
   text,
-  cacheDir = '.cache/cf-og/fonts',
+  cacheDir = 'node_modules/.cache/cf-og/fonts',
 }: LoadGoogleFontOptions): Promise<Buffer> {
   const key = crypto
     .createHash('sha256')

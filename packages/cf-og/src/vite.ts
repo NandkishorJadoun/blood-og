@@ -16,7 +16,7 @@ export type BackgroundInput = string | Uint8Array | ArrayBuffer
 
 export const DEFAULT_VIRTUAL_MODULE_ID = 'virtual:cf-og'
 export const DEFAULT_WASM_MODULE = 'cf-og/wasm'
-export const DEFAULT_CACHE_DIR = '.cache/cf-og/vite'
+export const DEFAULT_CACHE_DIR = 'node_modules/.cache/cf-og/vite'
 export const DEFAULT_FONT_SIZES = [16, 20, 24, 32, 44, 60] as const
 export const DEFAULT_FONT_FAMILY = 'serif'
 export const DEFAULT_FONT_PATH = fileURLToPath(
@@ -55,7 +55,7 @@ export interface CfOgPluginOptions {
   virtualModuleId?: string
   /** Module specifier used to import the Blood Wasm binary (default: "cf-og/wasm"). */
   wasmModule?: string
-  /** Cache directory for content-hashed binary assets (default: ".cache/cf-og/vite"). */
+  /** Cache directory for content-hashed binary assets (default: "node_modules/.cache/cf-og/vite"). */
   cacheDir?: string
 }
 

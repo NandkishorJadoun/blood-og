@@ -93,7 +93,7 @@ When `background` is configured, requests whose `width × height` match the back
 | `maxWidth` / `maxHeight` | `1200` / `630` | Pre-allocated canvas bounds; requests cannot exceed these dimensions. |
 | `virtualModuleId` | `'virtual:cf-og'` | Virtual module specifier exposed to app code. |
 | `wasmModule` | `'cf-og/wasm'` | Module specifier used to import the Wasm binary. |
-| `cacheDir` | `'.cache/cf-og/vite'` | Content-hashed asset cache directory (watched inputs invalidate via HMR). |
+| `cacheDir` | `'node_modules/.cache/cf-og/vite'` | Content-hashed asset cache directory (watched inputs invalidate via HMR). |
 
 ## Supported HTML & CSS
 
