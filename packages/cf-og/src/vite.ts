@@ -371,12 +371,12 @@ function getHtmlRenderer() {
 }
 export const renderer = {
   memoryBytes: () => getHtmlRenderer().memoryBytes(),
-  render: (html, options) => getHtmlRenderer().render(html, options),
+  render: (input, options) => getHtmlRenderer().render(input, options),
 };
 
 export class ImageResponse extends BaseImageResponse {
-  constructor(html, options = {}) {
-    super(html, { renderer: getHtmlRenderer(), ...options });
+  constructor(input, options = {}) {
+    super(input, { renderer: getHtmlRenderer(), ...options });
   }
 }
 `
@@ -404,12 +404,12 @@ function getHtmlRenderer() {
 }
 export const renderer = {
   memoryBytes: () => getHtmlRenderer().memoryBytes(),
-  render: (html, options) => getHtmlRenderer().render(html, options),
+  render: (input, options) => getHtmlRenderer().render(input, options),
 };
 
 export class ImageResponse extends BaseImageResponse {
-  constructor(html, options = {}) {
-    super(html, { renderer: getHtmlRenderer(), ...options });
+  constructor(input, options = {}) {
+    super(input, { renderer: getHtmlRenderer(), ...options });
   }
 }
 `

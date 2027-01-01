@@ -1,9 +1,8 @@
-import type { AtlasFontInfo, CompileHtmlRuntimeOptions, CompileHtmlRuntimeResult, RgbaImageInput, RuntimeIRMeta, SlotKind, SlotValue } from './ir-compiler.js'
+import type { AtlasFontInfo, CompileHtmlRuntimeOptions, CompileHtmlRuntimeResult, OgInput, OgVNode, OgVNodeChild, OgVNodeType, RgbaImageInput, RuntimeIRMeta, SlotKind, SlotValue } from './ir-compiler.js'
 // cf-og v2 runtime (Cloudflare Workers, Node, Bun compatible — zero Node built-ins)
 import {
-
   compileHtmlToRuntimeIR,
-
+  compileVNodeToRuntimeIR,
 } from './ir-compiler.js'
 
 export { compileHtmlToRuntimeIR }
@@ -11,6 +10,10 @@ export type {
   AtlasFontInfo,
   CompileHtmlRuntimeOptions,
   CompileHtmlRuntimeResult,
+  OgInput,
+  OgVNode,
+  OgVNodeChild,
+  OgVNodeType,
   RgbaImageInput,
   RuntimeIRMeta,
   SlotKind,
@@ -73,7 +76,7 @@ export interface HtmlRenderOptions {
 
 export interface HtmlOgRenderer {
   memoryBytes: () => number
-  render: (html: string, options?: HtmlRenderOptions) => HtmlRenderResult
+  render: (input: OgInput, options?: HtmlRenderOptions) => HtmlRenderResult
 }
 
 export interface HtmlImageResponseOptions {
@@ -229,7 +232,7 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
     memoryBytes(): number {
       return e.memory.buffer.byteLength
     },
-    render(html: string, renderOpts: HtmlRenderOptions = {}): HtmlRenderResult {
+    render(input: OgInput, renderOpts: HtmlRenderOptions = {}): HtmlRenderResult {
       const wasCold = coldFlag
       coldFlag = false
 
@@ -248,7 +251,7 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
         && height === meta?.height,
       )
 
-      const compiled = compileHtmlToRuntimeIR(html, {
+      const compileOpts: CompileHtmlRuntimeOptions = {
         meta,
         width,
         height,
@@ -258,7 +261,10 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
         debug: Boolean(renderOpts.debug),
         values: renderOpts.values ?? {},
         onWarning: msg => handleWarning(msg, renderOpts.onWarning),
-      })
+      }
+      const compiled = typeof input === 'string'
+        ? compileHtmlToRuntimeIR(input, compileOpts)
+        : compileVNodeToRuntimeIR(input, compileOpts)
 
       if (compiled.nodeCount > maxNodes) {
         throw new Error(
@@ -352,13 +358,13 @@ function getCachedHtmlRenderer(options: HtmlImageResponseOptions): HtmlOgRendere
 }
 
 /**
- * Drop-in Response subclass for dynamic HTML/CSS Open Graph rendering:
- *   `new ImageResponse(htmlString, options)`
+ * Drop-in Response subclass for dynamic HTML or JSX Open Graph rendering:
+ *   `new ImageResponse(htmlOrJsx, options)`
  */
 export class ImageResponse extends Response {
-  constructor(html: string, options: HtmlImageResponseOptions = {}) {
+  constructor(input: OgInput, options: HtmlImageResponseOptions = {}) {
     const renderer = options.renderer ?? getCachedHtmlRenderer(options)
-    const res = renderer.render(html, {
+    const res = renderer.render(input, {
       width: options.width,
       height: options.height,
       debug: options.debug,

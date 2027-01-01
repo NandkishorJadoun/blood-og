@@ -2,7 +2,7 @@
 
 Fast Open Graph PNG renderer with [`workers-og`](https://github.com/kvnang/workers-og)-like ergonomics, built for Cloudflare Workers' Free-plan **10 ms CPU limit** using a zero-import [Blood](https://blood-lang.org) → `wasm32` engine.
 
-- **Dynamic HTML/CSS per request**: `new ImageResponse(html, { width, height })` compiles inline HTML/CSS directly to a flat Mini-Flex binary IR with zero runtime dependencies.
+- **Dynamic HTML or JSX per request**: `new ImageResponse(input, { width, height })` accepts HTML strings or JSX elements (React, Preact, Hono JSX) and compiles directly to a flat Mini-Flex binary IR with zero runtime dependencies.
 - **Optional `background` fast path**: pre-rasterize a static SVG once at build time into pre-compressed dirty-band DEFLATE so request-time rendering only composites and re-encodes changed bands.
 - **Zero Wasm imports, 0 B memory growth**: linear-memory buffers are allocated once per isolate and reused across renders.
 
@@ -51,11 +51,11 @@ export default {
 }
 ```
 
-See [examples/vite/](./examples/vite/) for a complete starter and [playground/](./playground/) for a live Cloudflare Worker demo.
+See [examples/vite/](./examples/vite/) (HTML), [examples/jsx/](./examples/jsx/) (JSX), and [playground/](./playground/) for a live Cloudflare Worker demo.
 
 ## Benchmarks
 
-Built with **Blood `0.0.28`** (`wasm32`, **zero Wasm imports**, **0 B** linear-memory growth after init).
+Built with **Blood `0.0.29`** (`wasm32`, **zero Wasm imports**, **0 B** linear-memory growth after init).
 
 ### Cloudflare Workers Observability (FRA)
 

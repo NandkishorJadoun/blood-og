@@ -14,6 +14,10 @@ export { HtmlRendererConfig }
 export { HtmlRenderOptions }
 export { HtmlRenderResult }
 export { ImageResponse }
+export { OgInput }
+export { OgVNode }
+export { OgVNodeChild }
+export { OgVNodeType }
 export { RgbaImageInput }
 export { RuntimeIRMeta }
 export { SlotKind }

@@ -4,7 +4,7 @@ Fast, standalone Open Graph PNG renderer for Cloudflare Workers with [`workers-o
 
 - Zero runtime dependencies (runs on Cloudflare Workers, Node, and Bun)
 - Zero Wasm linear-memory growth after init
-- Dynamic per-request HTML/CSS with an optional pre-rasterized SVG `background` fast path for Cloudflare Workers Free's **10 ms CPU limit**
+- Dynamic per-request HTML or JSX with an optional pre-rasterized SVG `background` fast path for Cloudflare Workers Free's **10 ms CPU limit**
 
 See [docs/DESIGN.md](https://github.com/NandkishorJadoun/cf-og/blob/main/docs/DESIGN.md) for the architecture and binary format, and [examples/vite](https://github.com/NandkishorJadoun/cf-og/tree/main/examples/vite) for a starter project.
 
@@ -66,12 +66,14 @@ export default {
 }
 ```
 
+You can also pass JSX directly (React, Preact, or Hono JSX — no extra runtime dependencies required). See [`examples/jsx/`](https://github.com/NandkishorJadoun/cf-og/tree/main/examples/jsx).
+
 When `background` is configured, requests whose `width × height` match the background dimensions automatically use the pre-compressed dirty-band fast path (pass `useTemplate: false` to bypass it).
 
 ## `virtual:cf-og` Exports
 
-- `ImageResponse(html, options?)` — `Response` subclass returning `content-type: image/png` with `cache-control: public, immutable, no-transform, max-age=31536000` (switched to `no-cache, no-store` when `debug: true`, unless overridden).
-- `renderer` — pre-bound `HtmlOgRenderer` with `render(html, options?)` and `memoryBytes()`.
+- `ImageResponse(input, options?)` — `Response` subclass accepting an HTML string or JSX element and returning `content-type: image/png` with `cache-control: public, immutable, no-transform, max-age=31536000` (switched to `no-cache, no-store` when `debug: true`, unless overridden).
+- `renderer` — pre-bound `HtmlOgRenderer` with `render(input, options?)` and `memoryBytes()`.
 - `wasm`, `atlas`, `meta` — generated assets; `template` is also exported when `background` is configured.
 
 `ImageResponse` options: `width`, `height`, `debug`, `debugColor`, `useTemplate`, `timingHeaders`, `status`, `statusText`, `headers`.

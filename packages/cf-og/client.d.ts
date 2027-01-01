@@ -4,6 +4,7 @@ declare module 'virtual:cf-og' {
     CompiledTemplateMeta,
     HtmlImageResponseOptions,
     HtmlOgRenderer,
+    OgInput,
   } from 'cf-og'
 
   export const wasm: WebAssembly.Module
@@ -14,7 +15,8 @@ declare module 'virtual:cf-og' {
   // Present when using `background` in `cfOg(...)`
   export const template: Uint8Array
 
+  /** Render an HTML string or JSX element to a PNG Response. */
   export class ImageResponse extends BaseImageResponse {
-    constructor(html: string, options?: HtmlImageResponseOptions)
+    constructor(input: OgInput, options?: HtmlImageResponseOptions)
   }
 }

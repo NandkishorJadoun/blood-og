@@ -9,7 +9,7 @@ jobs:
   ci:
     runs-on: ubuntu-latest
     env:
-      BLOOD_VERSION: 0.0.28
+      BLOOD_VERSION: 0.0.29
     steps:
       - uses: actions/checkout@v7.0.1
 
