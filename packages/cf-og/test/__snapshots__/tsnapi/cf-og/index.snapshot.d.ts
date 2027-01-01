@@ -7,6 +7,7 @@ export { CompiledTemplateMeta }
 export { CompileHtmlRuntimeOptions }
 export { CompileHtmlRuntimeResult }
 export { compileHtmlToRuntimeIR }
+export { compileVNodeToRuntimeIR }
 export { createHtmlRenderer }
 export { HtmlImageResponseOptions }
 export { HtmlOgRenderer }
@@ -14,6 +15,10 @@ export { HtmlRendererConfig }
 export { HtmlRenderOptions }
 export { HtmlRenderResult }
 export { ImageResponse }
+export { OgInput }
+export { OgVNode }
+export { OgVNodeChild }
+export { OgVNodeType }
 export { RgbaImageInput }
 export { RuntimeIRMeta }
 export { SlotKind }

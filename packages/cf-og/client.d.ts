@@ -4,6 +4,7 @@ declare module 'virtual:cf-og' {
     CompiledTemplateMeta,
     HtmlImageResponseOptions,
     HtmlOgRenderer,
+    OgInput,
   } from 'cf-og'
 
   export const wasm: WebAssembly.Module
@@ -15,6 +16,6 @@ declare module 'virtual:cf-og' {
   export const template: Uint8Array
 
   export class ImageResponse extends BaseImageResponse {
-    constructor(html: string, options?: HtmlImageResponseOptions)
+    constructor(input: OgInput, options?: HtmlImageResponseOptions)
   }
 }

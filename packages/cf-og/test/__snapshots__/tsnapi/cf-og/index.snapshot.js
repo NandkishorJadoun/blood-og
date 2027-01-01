@@ -9,5 +9,6 @@ export class ImageResponse extends Response {
 
 // #region Functions
 export function compileHtmlToRuntimeIR(_, _) {}
+export function compileVNodeToRuntimeIR(_, _) {}
 export function createHtmlRenderer(_) {}
 // #endregion
