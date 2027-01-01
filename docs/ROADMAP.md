@@ -4,8 +4,9 @@ Planned follow-ups to bring `cf-og` closer to [`workers-og`](https://github.com/
 
 ## CSS/HTML Parity in `ir-compiler.ts`
 
-- [ ] `margin` support (TRBL + shorthands)
-- [ ] Full CSS named colors + `hsl()` / `hsla()`
+- [x] `margin` support (TRBL + shorthands)
+- [x] Full CSS named colors
+- [ ] `hsl()` / `hsla()`
 - [ ] Directional borders (`border-top`, `border-bottom`, `border-left`, `border-right`)
 - [ ] Mixed inline text (`<div>Hello <span>world</span></div>`)
 - [ ] Element-level `linear-gradient` (currently root-only when no `background` SVG is active)
@@ -18,5 +19,5 @@ Planned follow-ups to bring `cf-og` closer to [`workers-og`](https://github.com/
 
 - [ ] Scaled glyph rendering (high-res or SDF/MSDF atlas) so arbitrary `font-size` values don't snap to the nearest pre-baked slot
 - [ ] Opt-in `<img src="data:image/png;base64,...">` decoding helper beyond `data-sprite`
-- [ ] Optional `cf-og/jsx-runtime` if JSX syntax is desired
+- [ ] Optional `cf-og/jsx-runtime` subpath (React/Preact/Hono JSX input already works in `ImageResponse`)
 - [ ] Optional `cf-og/rspack` adapter reusing `prepareCfOgAssets()` and `generateVirtualModuleSource()` from `cf-og/vite`
