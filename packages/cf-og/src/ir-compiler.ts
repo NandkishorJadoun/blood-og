@@ -1175,7 +1175,38 @@ function applyDataProp(props: ElementProps, k: string, v: unknown): void {
   }
 }
 
-// Promote <div> elements that contain ONLY text strings (no child elements) to "text" nodes
+const TEXT_STYLE_KEYS: (keyof StyleSpec)[] = [
+  'color',
+  'fontFamily',
+  'fontSize',
+  'fontWeight',
+  'lineHeight',
+  'letterSpacing',
+  'textTransform',
+  'textAlign',
+  'whiteSpace',
+  'textOverflow',
+  'WebkitLineClamp',
+]
+
+function hasFlexAlign(style: StyleSpec | undefined): boolean {
+  if (!style)
+    return false
+  const jc = String(style.justifyContent ?? '').trim().toLowerCase()
+  const ai = String(style.alignItems ?? '').trim().toLowerCase()
+  return (
+    jc === 'center'
+    || jc === 'end'
+    || jc === 'flex-end'
+    || ai === 'center'
+    || ai === 'end'
+    || ai === 'flex-end'
+  )
+}
+
+// Promote <div> elements that contain ONLY text strings (no child elements) to "text" nodes.
+// When flex alignment (`justifyContent` / `alignItems`) is present, keep the outer "box" so
+// flex layout runs, and wrap the text strings in an implicit child "text" node.
 function promoteTextBoxes(node: ElementNode | string): ElementNode | string {
   if (!node || typeof node !== 'object')
     return node
@@ -1186,7 +1217,28 @@ function promoteTextBoxes(node: ElementNode | string): ElementNode | string {
     && node.children.length > 0
     && node.children.every(c => typeof c === 'string')
   ) {
-    node.type = 'text'
+    if (hasFlexAlign(node.props.style)) {
+      const childStyle: StyleSpec = {}
+      if (node.props.style) {
+        for (const key of TEXT_STYLE_KEYS) {
+          if (node.props.style[key] !== undefined)
+            (childStyle as Record<string, unknown>)[key] = node.props.style[key]
+        }
+      }
+      const childProps: ElementProps = { style: childStyle }
+      if (node.props.maxLines !== undefined)
+        childProps.maxLines = node.props.maxLines
+      if (node.props.uppercase !== undefined)
+        childProps.uppercase = node.props.uppercase
+      if (node.props.font !== undefined)
+        childProps.font = node.props.font
+      node.children = [
+        h('text', childProps, ...node.children),
+      ]
+    }
+    else {
+      node.type = 'text'
+    }
   }
   return node
 }
@@ -1467,7 +1519,7 @@ export function compileTreeToIR({
             ...new Set(fontCatalog.filter(f => f.font === matched.font).map(f => f.size)),
           ].sort((a, b) => a - b)
           emitWarning(
-            `cf-og: font-size ${roundedReq}px for "${matched.font}" is not baked; snapped to ${matched.size}px. Available sizes: ${availableSizes.join(', ')}px. Add it to fontSlots in your cfOg() config to render at exact size.`,
+            `cf-og: font-size ${roundedReq}px for "${matched.font}" is not baked; snapped to ${matched.size}px. Available sizes: ${availableSizes.join(', ')}px. Add it to fonts.${matched.font}.sizes in your cfOg() config to render at exact size.`,
           )
         }
       }

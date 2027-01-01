@@ -22,7 +22,7 @@ Dynamic per-request HTML/CSS rendering (`new ImageResponse(html, options)`) is t
 
 - **`cf-og`** (runtime, zero dependencies; Workers/Node/Bun compatible):
   - `new ImageResponse(html, options?)` — `Response` subclass defaulting to `content-type: image/png` and immutable `cache-control` (disabled when `debug: true`).
-  - `createHtmlRenderer(config)` — allocates all Wasm linear-memory buffers once per isolate (automatically uses `template.bin` when request dimensions match `meta.width × meta.height`, overridable via `useTemplate: false`).
+  - `createHtmlRenderer(config)` — pre-allocates Wasm linear-memory buffers once per isolate with a 256 KB output buffer that grows once only on overflow (automatically uses `template.bin` when request dimensions match `meta.width × meta.height`, overridable via `useTemplate: false`).
   - `compileHtmlToRuntimeIR(html, options?)` — zero-dependency HTML/CSS → `BOGF`/`BOGP` compiler.
 - **`cf-og/build`** (build-time, Node/Bun):
   - `buildFontAtlas(spec)` — builds standalone `atlas.bin` + `meta` for dynamic HTML/CSS rendering.
@@ -58,7 +58,7 @@ Dynamic per-request HTML/CSS rendering (`new ImageResponse(html, options)`) is t
 
 ## Request Payload (`BOGP`)
 
-Passed to exported `og_render(raw, template, atlas, manifest, payload, out, crc_table, hash, scratch, band_buf) -> u32`:
+Passed to exported `og_render(raw, template, atlas, manifest, payload, out, crc_table, hash, scratch, band_buf) -> u32` (returns `0` on invalid input, `0xFFFFFFFF` if `out` overflows):
 
 - Header (12 B): `magic = "BOGP"`, `flags` (bit 0 = `debug`), `reserved`, `slot_count: u16`, `override_count: u16`, `reserved`.
 - Slots (`slot_count` entries): `kind: u8` (`0` = text, `1` = `0x1F`-delimited list, `2` = inline RGBA image `w:u16, h:u16, pixels`, `3` = atlas sprite index `u16`), `len: u32 LE`, `data`.
@@ -69,4 +69,4 @@ Passed to exported `og_render(raw, template, atlas, manifest, payload, out, crc_
 - Clean bands are copied directly as pre-compressed byte-aligned DEFLATE blocks (`00 00 FF FF` sync-flush).
 - Dirty bands are filtered (`None` or `Sub`), scanned for Adler-32, and compressed with fast LZ77 (`row_stride` + `dist=3`/`dist=1` + 8K hash4) + fixed-Huffman deflate ending in `00 00 FF FF`.
 - After the final band, a 5-byte empty `BFINAL=1` stored block (`01 00 00 FF FF`) closes the zlib stream, followed by the big-endian Adler-32 combined in **O(1)** via `adler32_combine`.
-- The Wasm module has **zero imports**. Linear memory growth after isolate init is **0 B**.
+- The Wasm module has **zero imports**. Linear memory growth on normal renders is **0 B** (the output buffer starts at 256 KB and grows once to the worst-case cap only if a rendered PNG overflows it).

@@ -3,7 +3,7 @@
 Fast, standalone Open Graph PNG renderer for Cloudflare Workers with [`workers-og`](https://github.com/kvnang/workers-og)-like ergonomics, powered by a zero-import [Blood](https://blood-lang.org) → `wasm32` engine.
 
 - Zero runtime dependencies (runs on Cloudflare Workers, Node, and Bun)
-- Zero Wasm linear-memory growth after init
+- Zero Wasm linear-memory growth on normal renders (256 KB output buffer grows once only on overflow)
 - Dynamic per-request HTML or JSX with an optional pre-rasterized SVG `background` fast path for Cloudflare Workers Free's **10 ms CPU limit**
 
 See [docs/DESIGN.md](https://github.com/NandkishorJadoun/cf-og/blob/main/docs/DESIGN.md) for the architecture and binary format, and [examples/vite](https://github.com/NandkishorJadoun/cf-og/tree/main/examples/vite) for a starter project.
@@ -76,15 +76,14 @@ When `background` is configured, requests whose `width × height` match the back
 - `renderer` — pre-bound `HtmlOgRenderer` with `render(input, options?)` and `memoryBytes()`.
 - `wasm`, `atlas`, `meta` — generated assets; `template` is also exported when `background` is configured.
 
-`ImageResponse` options: `width`, `height`, `debug`, `debugColor`, `useTemplate`, `timingHeaders`, `status`, `statusText`, `headers`.
+`ImageResponse` options: `width`, `height`, `debug`, `debugColor`, `useTemplate`, `timingHeaders` (sets `x-cf-og-*` / `x-cf-og-*-ms` and `Server-Timing`), `status`, `statusText`, `headers`.
 
 ## `cfOg()` Options
 
 | Option | Default | Description |
 |---|---|---|
-| `fonts` | bundled Bitter 600 as `serif` | Map of family name → file path, `Uint8Array`, or `ArrayBuffer`. Passing it replaces the default font. |
+| `fonts` | bundled Bitter 600 as `serif` | Map of family name → file path, `Uint8Array`, `ArrayBuffer`, or `{ src, weight?, sizes?, lineHeight?, letterSpacing? }` (default sizes: `16/20/24/32/44/60px`). Passing it replaces the default font. |
 | `background` | — | SVG file path, raw SVG string, or UTF-8 bytes pre-rasterized into the dirty-band fast path. |
-| `fontSlots` | `16/20/24/32/44/60px` per family | Explicit `{ font, size, weight, lineHeight, letterSpacing }` slots. |
 | `fallbackFonts` | — | Extra fonts for glyphs missing from primary fonts (e.g. `₹`, accented Latin). |
 | `sprites` | — | Map of sprite name → SVG string, `{ svg, width }`, or raw RGBA image data. |
 | `codepoints` | ASCII + currency + Latin-1 | Explicit Unicode codepoints to bake into the font atlas. |
@@ -93,7 +92,7 @@ When `background` is configured, requests whose `width × height` match the back
 | `maxWidth` / `maxHeight` | `1200` / `630` | Pre-allocated canvas bounds; requests cannot exceed these dimensions. |
 | `virtualModuleId` | `'virtual:cf-og'` | Virtual module specifier exposed to app code. |
 | `wasmModule` | `'cf-og/wasm'` | Module specifier used to import the Wasm binary. |
-| `cacheDir` | `'.cache/cf-og/vite'` | Content-hashed asset cache directory (watched inputs invalidate via HMR). |
+| `cacheDir` | `'node_modules/.cache/cf-og/vite'` | Content-hashed asset cache directory (watched inputs invalidate via HMR). |
 
 ## Supported HTML & CSS
 

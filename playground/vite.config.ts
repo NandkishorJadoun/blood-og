@@ -57,62 +57,29 @@ export default defineConfig({
       maxHeight: 630,
       background: backgroundSvg,
       fonts: {
-        newsreader: fs.readFileSync(path.join(fontsDir, 'newsreader-latin-600-normal.woff')),
-        jakarta: fs.readFileSync(path.join(fontsDir, 'plus-jakarta-sans-latin-400-normal.woff')),
-        mono: fs.readFileSync(path.join(fontsDir, 'ibm-plex-mono-latin-500-normal.woff')),
+        newsreader: {
+          src: fs.readFileSync(path.join(fontsDir, 'newsreader-latin-600-normal.woff')),
+          weight: 600,
+          sizes: [60, 52, 44],
+          lineHeight: size => size + 6,
+          letterSpacing: -0.02,
+        },
+        jakarta: {
+          src: fs.readFileSync(path.join(fontsDir, 'plus-jakarta-sans-latin-400-normal.woff')),
+          weight: 400,
+          sizes: [25],
+          lineHeight: 36,
+        },
+        mono: {
+          src: fs.readFileSync(path.join(fontsDir, 'ibm-plex-mono-latin-500-normal.woff')),
+          weight: 500,
+          sizes: [15, 16, 17],
+          lineHeight: size => (size === 15
+            ? 20
+            : 22),
+        },
       },
       fallbackFonts,
-      fontSlots: {
-        title60: {
-          font: 'newsreader',
-          size: 60,
-          weight: 600,
-          lineHeight: 66,
-          letterSpacing: -0.02,
-        },
-        title52: {
-          font: 'newsreader',
-          size: 52,
-          weight: 600,
-          lineHeight: 58,
-          letterSpacing: -0.02,
-        },
-        title44: {
-          font: 'newsreader',
-          size: 44,
-          weight: 600,
-          lineHeight: 50,
-          letterSpacing: -0.02,
-        },
-        desc25: {
-          font: 'jakarta',
-          size: 25,
-          weight: 400,
-          lineHeight: 36,
-          letterSpacing: 0,
-        },
-        mono15: {
-          font: 'mono',
-          size: 15,
-          weight: 500,
-          lineHeight: 20,
-          letterSpacing: 0,
-        },
-        mono16: {
-          font: 'mono',
-          size: 16,
-          weight: 500,
-          lineHeight: 22,
-          letterSpacing: 0,
-        },
-        mono17: {
-          font: 'mono',
-          size: 17,
-          weight: 500,
-          lineHeight: 22,
-          letterSpacing: 0.02,
-        },
-      },
       sprites: {
         verified: { svg: VERIFIED_SVG, width: 24 },
         spark: { svg: SPARK_SVG, width: 24 },

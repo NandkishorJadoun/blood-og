@@ -12,11 +12,26 @@ import {
 } from './build.js'
 
 export type FontInput = string | Uint8Array | ArrayBuffer
+
+export interface FontFamilyConfig {
+  /** Font file path or raw TTF/OTF/WOFF bytes. */
+  src: FontInput
+  /** Font weight baked for this family's slots (default: 400). */
+  weight?: number
+  /** Pixel sizes to pre-rasterize into `atlas.bin` (defaults to `DEFAULT_FONT_SIZES`). */
+  sizes?: number[]
+  /** Optional explicit line-height in px, or a function mapping size -> lineHeight. */
+  lineHeight?: number | ((size: number) => number)
+  /** Optional tracking in ems (default: 0). */
+  letterSpacing?: number
+}
+
+export type FontEntry = FontInput | FontFamilyConfig
 export type BackgroundInput = string | Uint8Array | ArrayBuffer
 
 export const DEFAULT_VIRTUAL_MODULE_ID = 'virtual:cf-og'
 export const DEFAULT_WASM_MODULE = 'cf-og/wasm'
-export const DEFAULT_CACHE_DIR = '.cache/cf-og/vite'
+export const DEFAULT_CACHE_DIR = 'node_modules/.cache/cf-og/vite'
 export const DEFAULT_FONT_SIZES = [16, 20, 24, 32, 44, 60] as const
 export const DEFAULT_FONT_FAMILY = 'serif'
 export const DEFAULT_FONT_PATH = fileURLToPath(
@@ -25,18 +40,17 @@ export const DEFAULT_FONT_PATH = fileURLToPath(
 
 export interface CfOgPluginOptions {
   /**
-   * Optional font map for dynamic HTML/CSS rendering: family name -> file path or raw font bytes.
+   * Optional font map for dynamic HTML/CSS rendering: family name -> file path, raw font bytes,
+   * or a compact `{ src, weight?, sizes?, lineHeight?, letterSpacing? }` shorthand.
    * When omitted or empty, falls back to the bundled Bitter 600 Latin WOFF under `"serif"`.
    * When provided, the default font is not included.
    */
-  fonts?: Record<string, FontInput>
+  fonts?: Record<string, FontEntry>
   /**
    * Optional static SVG background (file path, raw SVG string, or UTF-8 SVG bytes)
    * pre-rasterized and pre-deflated into `template.bin` for the dirty-band fast path.
    */
   background?: BackgroundInput
-  /** Optional explicit font slots. Defaults to 16/20/24/32/44/60px per font family. */
-  fontSlots?: Record<string, FontSlotSpec>
   /** Optional fallback font file paths or raw bytes (e.g. for ₹, accented Latin). */
   fallbackFonts?: FontInput[]
   /** Optional pre-baked SVG or RGBA sprites for atlas.bin. */
@@ -55,7 +69,7 @@ export interface CfOgPluginOptions {
   virtualModuleId?: string
   /** Module specifier used to import the Blood Wasm binary (default: "cf-og/wasm"). */
   wasmModule?: string
-  /** Cache directory for content-hashed binary assets (default: ".cache/cf-og/vite"). */
+  /** Cache directory for content-hashed binary assets (default: "node_modules/.cache/cf-og/vite"). */
   cacheDir?: string
 }
 
@@ -185,15 +199,41 @@ function updateHashValue(hash: crypto.Hash, value: unknown): void {
   hash.update(String(value))
 }
 
-function buildDefaultFontSlots(fontNames: string[]): Record<string, FontSlotSpec> {
+function isFontFamilyConfig(entry: FontEntry): entry is FontFamilyConfig {
+  return (
+    typeof entry === 'object'
+    && entry !== null
+    && !(entry instanceof Uint8Array)
+    && !(entry instanceof ArrayBuffer)
+    && 'src' in entry
+  )
+}
+
+function buildFontSlotsFromFonts(
+  fonts: Record<string, FontEntry> | undefined,
+  fontNames: string[],
+): Record<string, FontSlotSpec> {
   const slots: Record<string, FontSlotSpec> = {}
   for (const font of fontNames) {
-    for (const size of DEFAULT_FONT_SIZES) {
+    const entry = fonts?.[font]
+    const cfg = entry && isFontFamilyConfig(entry)
+      ? entry
+      : undefined
+    const sizes = cfg?.sizes ?? DEFAULT_FONT_SIZES
+    const weight = cfg?.weight ?? 400
+    const letterSpacing = cfg?.letterSpacing ?? 0
+    for (const size of sizes) {
+      const lineHeight = typeof cfg?.lineHeight === 'function'
+        ? cfg.lineHeight(size)
+        : (cfg?.lineHeight ?? Math.round(size * 1.25))
       slots[`${font}_${size}`] = {
         font,
         size,
-        weight: 400,
-        lineHeight: Math.round(size * 1.25),
+        weight,
+        lineHeight,
+        ...(letterSpacing !== 0
+          ? { letterSpacing }
+          : {}),
       }
     }
   }
@@ -220,8 +260,11 @@ export async function prepareCfOgAssets(
 
   const resolvedFonts: Record<string, Uint8Array> = {}
   if (options.fonts && Object.keys(options.fonts).length > 0) {
-    for (const [name, input] of Object.entries(options.fonts)) {
-      resolvedFonts[name] = resolveFontInput(input, rootDir, watchFiles)
+    for (const [name, entry] of Object.entries(options.fonts)) {
+      const src = isFontFamilyConfig(entry)
+        ? entry.src
+        : entry
+      resolvedFonts[name] = resolveFontInput(src, rootDir, watchFiles)
     }
   }
   else {
@@ -232,10 +275,7 @@ export async function prepareCfOgAssets(
   const resolvedBackground = options.background
     ? resolveBackgroundInput(options.background, rootDir, watchFiles)
     : null
-  const fontSlots
-    = options.fontSlots && Object.keys(options.fontSlots).length > 0
-      ? options.fontSlots
-      : buildDefaultFontSlots(Object.keys(resolvedFonts))
+  const fontSlots = buildFontSlotsFromFonts(options.fonts, Object.keys(resolvedFonts))
   const maxWidth = options.maxWidth ?? 1200
   const maxHeight = options.maxHeight ?? 630
   const alphaBits = options.alphaBits ?? 8

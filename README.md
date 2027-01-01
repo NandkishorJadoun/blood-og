@@ -4,7 +4,7 @@ Fast Open Graph PNG renderer with [`workers-og`](https://github.com/kvnang/worke
 
 - **Dynamic HTML or JSX per request**: `new ImageResponse(input, { width, height })` accepts HTML strings or JSX elements (React, Preact, Hono JSX) and compiles directly to a flat Mini-Flex binary IR with zero runtime dependencies.
 - **Optional `background` fast path**: pre-rasterize a static SVG once at build time into pre-compressed dirty-band DEFLATE so request-time rendering only composites and re-encodes changed bands.
-- **Zero Wasm imports, 0 B memory growth**: linear-memory buffers are allocated once per isolate and reused across renders.
+- **Zero Wasm imports, 0 B steady-state growth**: linear-memory buffers are allocated once per isolate (with a 256 KB output buffer that grows once only if a PNG overflows it).
 
 See [packages/cf-og/README.md](./packages/cf-og/README.md) for full package usage, options, and supported HTML/CSS. See [docs/DESIGN.md](./docs/DESIGN.md) for the binary format and rendering pipeline, and [docs/ROADMAP.md](./docs/ROADMAP.md) for planned follow-ups.
 

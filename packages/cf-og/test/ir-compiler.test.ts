@@ -361,4 +361,31 @@ describe('hTML template parsing', () => {
     expect(tree.type).toBe('box')
     expect(MANIFEST_MAGIC).toBe(0x46474F42)
   })
+
+  it('keeps flex-aligned text-bearing <div>s as boxes with an implicit child text node', () => {
+    const { tree } = parseTemplateHtml(`
+      <div style="display:flex;align-items:center;justify-content:center;width:44px;height:44px;background:#c8431a;color:#fff;font-size:20px;font-family:jakarta;">r/</div>
+    `)
+    expect(tree.type).toBe('box')
+    expect(tree.props.style?.justifyContent).toBe('center')
+    expect(tree.props.style?.alignItems).toBe('center')
+    expect(tree.children).toHaveLength(1)
+    const child = tree.children[0]
+    expect(typeof child).toBe('object')
+    if (typeof child === 'object') {
+      expect(child.type).toBe('text')
+      expect(child.children).toEqual(['r/'])
+      expect(child.props.style?.color).toBe('#fff')
+      expect(child.props.style?.fontSize).toBe('20px')
+      expect(child.props.style?.fontFamily).toBe('jakarta')
+    }
+  })
+
+  it('still promotes plain text-bearing <div>s without flex alignment directly to text nodes', () => {
+    const { tree } = parseTemplateHtml(`
+      <div style="display:flex;width:200px;height:40px;color:#fff;">Plain</div>
+    `)
+    expect(tree.type).toBe('text')
+    expect(tree.children).toEqual(['Plain'])
+  })
 })
