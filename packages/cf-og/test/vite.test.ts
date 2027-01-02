@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { buildFontAtlas } from '../src/build/atlas.js'
 import {
   cfOg,
   DEFAULT_FONT_FAMILY,
@@ -108,10 +109,11 @@ describe('cf-og/vite', () => {
 
     const code = generateVirtualModuleSource(first)
     expect(code).toContain('import wasm from "cf-og/wasm";')
-    expect(code).toContain('export { wasm, atlas };')
+    expect(code).toContain('const template = undefined;')
+    expect(code).toContain('export { wasm, template, atlas };')
     expect(code).toContain('export const renderer = {')
     expect(code).toContain('createHtmlRenderer(')
-    expect(code).not.toContain('template')
+    expect(code).not.toMatch(/createHtmlRenderer\(\{[\s\S]*template,[\s\S]*\}\)/)
     expect(code).not.toContain('manifest')
     expect(code).not.toContain('compiled')
     expect(code).toContain('export class ImageResponse extends BaseImageResponse')
@@ -152,7 +154,8 @@ describe('cf-og/vite', () => {
 
     const code = await plugin.load?.call({}, '\0virtual:my-og')
     expect(code).toContain('import wasm from "./custom/cf_og.wasm";')
-    expect(code).toContain('export { wasm, atlas };')
+    expect(code).toContain('const template = undefined;')
+    expect(code).toContain('export { wasm, template, atlas };')
     expect(code).toContain('export const renderer = {')
     expect(code).toContain('createHtmlRenderer(')
     expect(code).not.toContain('manifest')
@@ -354,5 +357,94 @@ describe('cf-og/vite', () => {
     finally {
       infoSpy.mockRestore()
     }
+  })
+
+  it('does not drop back-to-back handleHotUpdate calls while a rebuild is in flight', async () => {
+    const root = makeTmpDir()
+    const cacheDir = path.join(root, 'cache')
+    const localFont = path.join(root, 'mono.woff')
+    fs.copyFileSync(monoFontPath, localFont)
+
+    const plugin = cfOg({
+      fonts: { mono: localFont },
+      codepoints: [0x20, 0x41],
+      cacheDir,
+    })
+    plugin.configResolved?.({ root })
+    await plugin.buildStart?.()
+
+    const invalidated: unknown[] = []
+    const fakeMod = { id: '\0virtual:cf-og' }
+    const server = {
+      moduleGraph: {
+        getModuleById: (id: string) => (id === '\0virtual:cf-og'
+          ? fakeMod
+          : undefined),
+        invalidateModule: (mod: unknown) => {
+          invalidated.push(mod)
+        },
+      },
+    }
+
+    const [firstUpdate, secondUpdate] = await Promise.all([
+      plugin.handleHotUpdate?.({ file: localFont, server: server as never }),
+      plugin.handleHotUpdate?.({ file: localFont, server: server as never }),
+    ])
+    expect(firstUpdate).toEqual([fakeMod])
+    expect(secondUpdate).toEqual([fakeMod])
+    expect(invalidated).toHaveLength(2)
+  })
+
+  it('validates sprite entries before recording spritesMeta indices', async () => {
+    const fontBytes = fs.readFileSync(monoFontPath)
+    await expect(buildFontAtlas({
+      fonts: { mono: fontBytes },
+      fontSlots: {
+        body: { font: 'mono', size: 16 },
+      },
+      codepoints: [0x20, 0x41],
+      sprites: {
+        bad: {
+          width: 2,
+          height: 2,
+          data: new Uint8Array(4),
+        },
+      },
+    })).rejects.toThrow(/RGBA buffer length \(4\) does not match 2x2x4 \(16\)/)
+
+    await expect(buildFontAtlas({
+      fonts: { mono: fontBytes },
+      fontSlots: {
+        body: { font: 'mono', size: 16 },
+      },
+      codepoints: [0x20, 0x41],
+      sprites: {
+        bad: {
+          width: 0,
+          height: 2,
+          data: new Uint8Array(0),
+        },
+      },
+    })).rejects.toThrow(/positive integer width and height/)
+
+    const { meta } = await buildFontAtlas({
+      fonts: { mono: fontBytes },
+      fontSlots: {
+        body: { font: 'mono', size: 16 },
+      },
+      codepoints: [0x20, 0x41],
+      sprites: {
+        first: {
+          width: 1,
+          height: 1,
+          data: new Uint8Array([255, 0, 0, 255]),
+        },
+        second: '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="#0f0"/></svg>',
+      },
+    })
+    expect(meta.sprites).toEqual({
+      first: 0,
+      second: 1,
+    })
   })
 })
