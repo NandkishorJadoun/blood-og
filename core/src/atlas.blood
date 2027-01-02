@@ -109,6 +109,15 @@ fn font_ascent(atlas: [u8], slot: u64) -> i64 {
 }
 
 @overflow(wrap)
+fn font_descent(atlas: [u8], slot: u64) -> i64 {
+    let font_count = rd_u16_le(atlas, 6).to_u64()
+    if slot >= font_count {
+        return 0
+    }
+    rd_i16_le(atlas, font_entry_off(atlas, slot) + 6)
+}
+
+@overflow(wrap)
 fn font_base_ls_q8(atlas: [u8], slot: u64) -> i64 {
     let font_count = rd_u16_le(atlas, 6).to_u64()
     if slot >= font_count {

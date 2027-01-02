@@ -1,7 +1,9 @@
+import { Buffer } from 'node:buffer'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import zlib from 'node:zlib'
+import { describe, expect, it, vi } from 'vitest'
 import { createHtmlRenderer, ImageResponse } from '../dist/index.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -30,6 +32,34 @@ function readIhdr(png: Uint8Array) {
     bitDepth: png[24],
     colorType: png[25],
   }
+}
+
+function decodeRgbPng(png: Uint8Array): { width: number, height: number, pixels: Uint8Array } {
+  const { width, height, bitDepth, colorType } = readIhdr(png)
+  expect(bitDepth).toBe(8)
+  expect(colorType).toBe(2)
+  const dv = new DataView(png.buffer, png.byteOffset, png.byteLength)
+  const idatParts: Uint8Array[] = []
+  let off = 8
+  while (off + 8 <= png.length) {
+    const len = dv.getUint32(off, false)
+    const type = String.fromCharCode(png[off + 4]!, png[off + 5]!, png[off + 6]!, png[off + 7]!)
+    if (type === 'IDAT')
+      idatParts.push(png.subarray(off + 8, off + 8 + len))
+    if (type === 'IEND')
+      break
+    off += 12 + len
+  }
+  const idat = Buffer.concat(idatParts)
+  const raw = zlib.inflateSync(idat)
+  const stride = width * 3
+  const pixels = new Uint8Array(height * stride)
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)]!
+    expect(filter).toBe(0)
+    pixels.set(raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)), y * stride)
+  }
+  return { width, height, pixels }
 }
 
 const wasmModule = new WebAssembly.Module(fs.readFileSync(wasmPath))
@@ -202,5 +232,214 @@ describe('imageResponse & Wasm renderer', () => {
     const res2 = renderNoise()
     expect(res2.png.length).toBe(res.png.length)
     expect(htmlRenderer.memoryBytes()).toBe(grownMem)
+  })
+
+  it('renders a text-only root div with linear-gradient without corrupting background or text', () => {
+    const htmlRenderer = createHtmlRenderer({
+      wasm: wasmModule,
+      atlas,
+      meta,
+      maxWidth: 1200,
+      maxHeight: 630,
+    })
+
+    const res = htmlRenderer.render(
+      '<div style="width:100vw;height:100vh;padding:24px;font-family:jakarta;font-size:24px;color:#f8fafc;background:linear-gradient(135deg, #0f172a, #1e3a8a);">Hello</div>',
+      { width: 320, height: 180 },
+    )
+
+    const { width, height, pixels } = decodeRgbPng(res.png)
+    const pixelAt = (x: number, y: number) => {
+      const i = (y * width + x) * 3
+      return [pixels[i]!, pixels[i + 1]!, pixels[i + 2]!]
+    }
+
+    // Top-left matches c0 (#0f172a), bottom-right interpolates to c1 (#1e3a8a, ±1 from integer rounding).
+    expect(pixelAt(0, 0)).toEqual([0x0F, 0x17, 0x2A])
+    const [brR, brG, brB] = pixelAt(width - 1, height - 1)
+    expect(Math.abs(brR! - 0x1E)).toBeLessThanOrEqual(1)
+    expect(Math.abs(brG! - 0x3A)).toBeLessThanOrEqual(1)
+    expect(Math.abs(brB! - 0x8A)).toBeLessThanOrEqual(1)
+
+    // Verify bright #f8fafc text pixels appear at the padded top-left baseline (not shifted by 135px or tinted with c1).
+    let brightPixels = 0
+    for (let y = 24; y < 60; y++) {
+      for (let x = 24; x < 160; x++) {
+        const [r, g, b] = pixelAt(x, y)
+        if (r! > 200 && g! > 200 && b! > 200)
+          brightPixels++
+      }
+    }
+    expect(brightPixels).toBeGreaterThan(20)
+  })
+
+  it('marks dirty bands for NODE_TEXT lines overflowing explicit height and maxHeight', () => {
+    const htmlRenderer = createHtmlRenderer({
+      wasm: wasmModule,
+      atlas,
+      meta,
+      maxWidth: 1200,
+      maxHeight: 630,
+      bandHeight: 16,
+    })
+
+    for (const dim of ['height:16px', 'max-height:16px']) {
+      const res = htmlRenderer.render(
+        `<div style="display:flex;flex-direction:column;width:100vw;height:100vh;background:#0f172a;">
+          <p style="${dim};width:180px;font-family:jakarta;font-size:24px;color:#f8fafc;">One<br/>Two<br/>Three<br/>Four</p>
+        </div>`,
+        { width: 240, height: 180 },
+      )
+
+      const { width, pixels } = decodeRgbPng(res.png)
+      let overflowBrightPixels = 0
+      // Lines 2–4 extend well past height/max-height (16px) + 2px dirty-band margin.
+      for (let y = 64; y < 160; y++) {
+        for (let x = 0; x < width; x++) {
+          const i = (y * width + x) * 3
+          if (pixels[i]! > 200 && pixels[i + 1]! > 200 && pixels[i + 2]! > 200)
+            overflowBrightPixels++
+        }
+      }
+      expect(overflowBrightPixels).toBeGreaterThan(20)
+    }
+  })
+
+  it('keys implicit ImageResponse renderer cache on full composite config and validates required options', () => {
+    const html = '<div style="display:flex;width:100vw;height:100vh;background:#0f172a;"></div>'
+    const sharedAtlas = new Uint8Array(atlas)
+    const metaA = { ...meta }
+    const metaB = { ...meta }
+    const otherWasm = new WebAssembly.Module(fs.readFileSync(wasmPath))
+
+    const base = new ImageResponse(html, {
+      wasm: wasmModule,
+      atlas: sharedAtlas,
+      meta: metaA,
+      width: 400,
+      height: 200,
+      maxWidth: 400,
+      maxHeight: 200,
+      timingHeaders: true,
+    })
+    expect(base.headers.get('x-cf-og-cold')).toBe('1')
+
+    // Exact match hits the cache.
+    const warm = new ImageResponse(html, {
+      wasm: wasmModule,
+      atlas: sharedAtlas,
+      meta: metaA,
+      width: 400,
+      height: 200,
+      maxWidth: 400,
+      maxHeight: 200,
+      timingHeaders: true,
+    })
+    expect(warm.headers.get('x-cf-og-cold')).toBe('0')
+
+    // Different maxWidth/maxHeight, template, meta, or wasm misses the cache.
+    const diffSize = new ImageResponse(html, {
+      wasm: wasmModule,
+      atlas: sharedAtlas,
+      meta: metaA,
+      width: 400,
+      height: 200,
+      maxWidth: 640,
+      maxHeight: 360,
+      timingHeaders: true,
+    })
+    expect(diffSize.headers.get('x-cf-og-cold')).toBe('1')
+
+    const diffTemplate = new ImageResponse(html, {
+      wasm: wasmModule,
+      atlas: sharedAtlas,
+      template,
+      meta: metaA,
+      width: 400,
+      height: 200,
+      maxWidth: 400,
+      maxHeight: 200,
+      timingHeaders: true,
+    })
+    expect(diffTemplate.headers.get('x-cf-og-cold')).toBe('1')
+
+    const diffMeta = new ImageResponse(html, {
+      wasm: wasmModule,
+      atlas: sharedAtlas,
+      meta: metaB,
+      width: 400,
+      height: 200,
+      maxWidth: 400,
+      maxHeight: 200,
+      timingHeaders: true,
+    })
+    expect(diffMeta.headers.get('x-cf-og-cold')).toBe('1')
+
+    const diffWasm = new ImageResponse(html, {
+      wasm: otherWasm,
+      atlas: sharedAtlas,
+      meta: metaA,
+      width: 400,
+      height: 200,
+      maxWidth: 400,
+      maxHeight: 200,
+      timingHeaders: true,
+    })
+    expect(diffWasm.headers.get('x-cf-og-cold')).toBe('1')
+
+    // In-place meta dimension/bandHeight mutation misses the cache.
+    metaA.bandHeight = (metaA.bandHeight ?? 16) * 2
+    const mutatedMeta = new ImageResponse(html, {
+      wasm: wasmModule,
+      atlas: sharedAtlas,
+      meta: metaA,
+      width: 400,
+      height: 200,
+      maxWidth: 400,
+      maxHeight: 200,
+      timingHeaders: true,
+    })
+    expect(mutatedMeta.headers.get('x-cf-og-cold')).toBe('1')
+
+    // Omitting wasm or meta must throw even if atlas was previously cached.
+    expect(() => new ImageResponse(html, { atlas: sharedAtlas })).toThrow(
+      /requires `wasm`, `atlas`, and `meta`/,
+    )
+  })
+
+  it('caps console warning deduplication set and suppresses further warnings after limit', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const htmlRenderer = createHtmlRenderer({
+        wasm: wasmModule,
+        atlas,
+        meta,
+        maxWidth: 320,
+        maxHeight: 180,
+      })
+
+      for (let i = 0; i < 80; i++) {
+        const res = htmlRenderer.render(
+          `<div style="display:flex;width:100vw;height:100vh;background:#0f172a;"><p style="font-family:unknown-font-${i};font-size:25px;color:#fff;">Hi</p></div>`,
+          { width: 320, height: 180 },
+        )
+        expect(res.warnings?.some(w => w.includes(`unknown-font-${i}`))).toBe(true)
+      }
+
+      // 64 unique warnings + 1 suppression notice.
+      expect(warnSpy).toHaveBeenCalledTimes(65)
+      expect(String(warnSpy.mock.calls[64]?.[0])).toContain('suppressing further console warnings')
+
+      // Additional unique warnings do not emit more console warnings.
+      const extra = htmlRenderer.render(
+        '<div style="display:flex;width:100vw;height:100vh;background:#0f172a;"><p style="font-family:unknown-font-extra;font-size:25px;color:#fff;">Hi</p></div>',
+        { width: 320, height: 180 },
+      )
+      expect(extra.warnings?.some(w => w.includes('unknown-font-extra'))).toBe(true)
+      expect(warnSpy).toHaveBeenCalledTimes(65)
+    }
+    finally {
+      warnSpy.mockRestore()
+    }
   })
 })

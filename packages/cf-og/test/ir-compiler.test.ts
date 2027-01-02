@@ -11,6 +11,13 @@ import {
   parsePx,
   parseTemplateHtml,
 } from '../src/ir-compiler.js'
+import {
+  FLAG_HAS_BG,
+  MFLAG_ROOT_GRAD,
+  NODE_BOX,
+  NODE_IMAGE,
+  NODE_TEXT,
+} from '../src/ir/constants.js'
 
 describe('cSS parsing helpers', () => {
   it('parses hex, short hex, rgba(), and transparent colors (little-endian RGBA)', () => {
@@ -330,5 +337,220 @@ describe('hTML template parsing', () => {
     `)
     expect(tree.type).toBe('text')
     expect(tree.children).toEqual(['Plain'])
+  })
+
+  it('keeps a text-only root <div> with linear-gradient as a box with an implicit child text node', () => {
+    const tree = parseTemplateHtml(`
+      <div style="width:100vw;height:100vh;padding:48px;color:#f8fafc;background:linear-gradient(135deg, #0f172a, #1e3a8a);">Hello</div>
+    `)
+    expect(tree.type).toBe('box')
+    expect(tree.children).toHaveLength(1)
+    const child = tree.children[0]
+    expect(typeof child).toBe('object')
+    if (typeof child === 'object') {
+      expect(child.type).toBe('text')
+      expect(child.children).toEqual(['Hello'])
+      expect(child.props.style?.color).toBe('#f8fafc')
+    }
+
+    const ir = compileTreeToIR({
+      tree,
+      width: 800,
+      height: 420,
+      solidBg: true,
+    })
+    const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
+    const manifestFlags = dv.getUint32(28, true)
+    expect(manifestFlags & MFLAG_ROOT_GRAD).toBe(MFLAG_ROOT_GRAD)
+
+    // Root box carries the gradient metadata (c0, c1, angle)
+    expect(ir.manifest[32]).toBe(NODE_BOX)
+    expect(ir.manifest[32 + 1]! & FLAG_HAS_BG).toBe(FLAG_HAS_BG)
+    expect(dv.getUint32(32 + 36, true)).toBe(parseColorRgba('#1e3a8a'))
+    expect(dv.getUint32(32 + 40, true)).toBe(parseColorRgba('#0f172a'))
+    expect(dv.getInt16(32 + 54, true)).toBe(135)
+
+    // Implicit child text node keeps CSS color and default baseline offset
+    const co = 32 + 64
+    expect(ir.manifest[co]).toBe(NODE_TEXT)
+    expect(ir.manifest[co + 1]! & FLAG_HAS_BG).toBe(0)
+    expect(dv.getUint32(co + 36, true)).toBe(parseColorRgba('#f8fafc'))
+    expect(dv.getUint32(co + 40, true)).toBe(0)
+    expect(dv.getInt16(co + 54, true)).toBe(0)
+  })
+
+  it('does not set MFLAG_ROOT_GRAD or clobber fgRgba/baseOff on direct text or image roots', () => {
+    const textTree = parseTemplateHtml(`
+      <h1 style="color:#f8fafc;background:linear-gradient(135deg, #0f172a, #1e3a8a);">Headline</h1>
+    `)
+    const textIr = compileTreeToIR({
+      tree: textTree,
+      width: 800,
+      height: 420,
+      solidBg: true,
+    })
+    const tdv = new DataView(textIr.manifest.buffer, textIr.manifest.byteOffset, textIr.manifest.byteLength)
+    expect(tdv.getUint32(28, true) & MFLAG_ROOT_GRAD).toBe(0)
+    expect(textIr.manifest[32]).toBe(NODE_TEXT)
+    expect(textIr.manifest[32 + 1]! & FLAG_HAS_BG).toBe(0)
+    expect(tdv.getUint32(32 + 36, true)).toBe(parseColorRgba('#f8fafc'))
+    expect(tdv.getUint32(32 + 40, true)).toBe(0)
+    expect(tdv.getInt16(32 + 54, true)).toBe(0)
+
+    const imgTree = parseTemplateHtml(`
+      <img width="120" height="120" style="background:linear-gradient(135deg, #0f172a, #1e3a8a);" />
+    `)
+    const imgIr = compileTreeToIR({
+      tree: imgTree,
+      width: 800,
+      height: 420,
+      solidBg: true,
+    })
+    const idv = new DataView(imgIr.manifest.buffer, imgIr.manifest.byteOffset, imgIr.manifest.byteLength)
+    expect(idv.getUint32(28, true) & MFLAG_ROOT_GRAD).toBe(0)
+    expect(imgIr.manifest[32]).toBe(NODE_IMAGE)
+    expect(imgIr.manifest[32 + 1]! & FLAG_HAS_BG).toBe(0)
+    expect(idv.getUint32(32 + 40, true)).toBe(0)
+    expect(idv.getInt16(32 + 54, true)).toBe(0)
+  })
+
+  it('preserves mixed text and element children in boxes and flattens nested elements in text nodes', () => {
+    const readStaticText = (manifest: Uint8Array, idx: number): string => {
+      const dv = new DataView(manifest.buffer, manifest.byteOffset, manifest.byteLength)
+      const o = 32 + idx * 64
+      const off = dv.getUint16(o + 56, true)
+      const len = dv.getUint16(o + 58, true)
+      const nodeCount = dv.getUint16(12, true)
+      const base = 32 + nodeCount * 64 + off
+      return new TextDecoder().decode(manifest.subarray(base, base + len))
+    }
+
+    // Mixed text + element children inside a box
+    const mixedBox = parseTemplateHtml(
+      '<div style="display:flex;color:#f8fafc;font-size:20px;">Hello <span>World</span></div>',
+    )
+    expect(mixedBox.type).toBe('box')
+    expect(mixedBox.children).toHaveLength(2)
+    expect(mixedBox.children[0]).toMatchObject({
+      type: 'text',
+      props: {
+        style: { color: '#f8fafc', fontSize: '20px' },
+      },
+      children: ['Hello '],
+    })
+    expect(mixedBox.children[1]).toMatchObject({
+      type: 'text',
+      children: ['World'],
+    })
+    const mixedIr = compileTreeToIR({ tree: mixedBox, width: 400, height: 100 })
+    expect(readStaticText(mixedIr.manifest, 1)).toBe('Hello ')
+    expect(readStaticText(mixedIr.manifest, 2)).toBe('World')
+
+    // Nested inline elements inside text nodes (with whitespace preservation)
+    const p1 = parseTemplateHtml('<p>Hi <strong>there</strong>!</p>')
+    expect(p1.type).toBe('text')
+    expect(p1.children.join('')).toBe('Hi there!')
+
+    const p2 = parseTemplateHtml('<p>Hi <strong>there</strong> friend</p>')
+    expect(p2.type).toBe('text')
+    expect(p2.children.join('')).toBe('Hi there friend')
+
+    const pIr = compileTreeToIR({ tree: p2, width: 400, height: 100 })
+    expect(readStaticText(pIr.manifest, 0)).toBe('Hi there friend')
+
+    // Bare text root promotes wrapper box to NODE_TEXT
+    const bare = parseTemplateHtml('Hello')
+    expect(bare.type).toBe('text')
+    expect(bare.children).toEqual(['Hello'])
+    const bareIr = compileTreeToIR({ tree: bare, width: 400, height: 100 })
+    expect(bareIr.manifest[32]).toBe(NODE_TEXT)
+    expect(readStaticText(bareIr.manifest, 0)).toBe('Hello')
+
+    // Direct compileTreeToIR call with un-promoted nested element inside text node
+    const rawIr = compileTreeToIR({
+      tree: {
+        type: 'text',
+        props: {},
+        children: [
+          'Hi ',
+          {
+            type: 'box',
+            props: {},
+            children: ['there'],
+          },
+        ],
+      },
+      width: 400,
+      height: 100,
+    })
+    expect(readStaticText(rawIr.manifest, 0)).toBe('Hi there')
+  })
+
+  it('decodes HTML entities in a single pass, handles &nbsp;, and guards invalid numeric entities', () => {
+    const escaped = parseTemplateHtml('<p>&amp;lt;tag&amp;gt; &nbsp; &#65; &#x42; &#9999999; &#x110000;</p>')
+    expect(escaped.type).toBe('text')
+    expect(escaped.children).toEqual(['&lt;tag&gt;   A B &#9999999; &#x110000;'])
+  })
+
+  it('maps CSS font-weight keywords to numeric weights when matching font slots', () => {
+    const catalog = [
+      {
+        font: 'sans',
+        size: 24,
+        weight: 400,
+        lineHeight: 30,
+      },
+      {
+        font: 'sans',
+        size: 24,
+        weight: 600,
+        lineHeight: 30,
+      },
+      {
+        font: 'sans',
+        size: 24,
+        weight: 700,
+        lineHeight: 30,
+      },
+    ]
+    const tree = parseTemplateHtml(`
+      <div style="display:flex;width:400px;height:200px;">
+        <p id="n" style="font-family:sans;font-size:24px;font-weight:normal;">Normal</p>
+        <p id="s" style="font-family:sans;font-size:24px;font-weight:semibold;">Semi</p>
+        <p id="b" style="font-family:sans;font-size:24px;font-weight:bold;">Bold</p>
+      </div>
+    `)
+    const ir = compileTreeToIR({
+      tree,
+      width: 400,
+      height: 200,
+      fontCatalog: catalog,
+    })
+    const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
+    const fontSlotOf = (id: string) => dv.getUint16(32 + ir.nodeIndexByName[id]! * 64 + 14, true)
+    expect(fontSlotOf('n')).toBe(0)
+    expect(fontSlotOf('s')).toBe(1)
+    expect(fontSlotOf('b')).toBe(2)
+  })
+
+  it('accounts for margin-wrapped fixed siblings, content-box extras, and excludes absolute siblings from gaps in growKidW', () => {
+    // innerW = 500
+    // fixed margin-wrapped sibling: width=100, margin=0 10px 0 20px => 130
+    // fixed content-box sibling: width=80, padding=10px, border=2px => 80 + 20 + 4 = 104
+    // absolute sibling: ignored in both fixedSum and gaps
+    // flowCount = 3 (fixed1, fixed2, grow) => gaps = 2 * 10 = 20
+    // expected growKidW = 500 - 130 - 104 - 20 = 246
+    const tree = parseTemplateHtml(`
+      <div style="display:flex;flex-direction:row;gap:10px;width:500px;height:100px;">
+        <div style="width:100px;margin:0 10px 0 20px;height:20px;"></div>
+        <div style="box-sizing:content-box;width:80px;padding:10px;border:2px solid #fff;height:20px;"></div>
+        <div style="position:absolute;left:0;top:0;width:50px;height:50px;"></div>
+        <div id="grow" style="flex-grow:1;height:20px;"></div>
+      </div>
+    `)
+    const ir = compileTreeToIR({ tree, width: 500, height: 100 })
+    const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
+    const o = 32 + ir.nodeIndexByName.grow! * 64
+    expect(dv.getInt16(o + 24, true)).toBe(246)
   })
 })

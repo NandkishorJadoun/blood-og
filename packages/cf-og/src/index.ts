@@ -131,6 +131,8 @@ const OUT_CAP_EXTRA = 64 * 1024
 const OUT_OVERFLOW = 0xFFFFFFFF
 const CRC_TABLE_U32 = 256
 const HASH_U32 = 8192
+const MAX_RENDERERS_PER_ATLAS = 8
+const MAX_EMITTED_WARNINGS = 64
 
 function toUint8Array(input: Uint8Array | ArrayBuffer | ArrayBufferView): Uint8Array {
   if (input instanceof Uint8Array)
@@ -149,7 +151,19 @@ function nowMs(): number {
     : Date.now()
 }
 
-const htmlRendererCache = new WeakMap<object, HtmlOgRenderer>()
+interface CachedHtmlRendererEntry {
+  wasm: WebAssembly.Module
+  template: Uint8Array | ArrayBuffer | null
+  meta: HtmlRendererConfig['meta']
+  metaWidth: number | undefined
+  metaHeight: number | undefined
+  bandHeight: number | undefined
+  maxWidth: number | undefined
+  maxHeight: number | undefined
+  renderer: HtmlOgRenderer
+}
+
+const htmlRendererCache = new WeakMap<object, CachedHtmlRendererEntry[]>()
 
 /**
  * Create a reusable dynamic HTML/CSS -> Mini-Flex IR renderer.
@@ -220,6 +234,7 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
 
   let coldFlag = true
   const emittedWarnings = new Set<string>()
+  let warningsSuppressed = false
   const handleWarning = (msg: string, callHandler?: (message: string) => void): void => {
     if (callHandler) {
       callHandler(msg)
@@ -229,10 +244,18 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
       config.onWarning(msg)
       return
     }
-    if (!emittedWarnings.has(msg)) {
-      emittedWarnings.add(msg)
-      console.warn(msg)
+    if (emittedWarnings.has(msg) || warningsSuppressed) {
+      return
     }
+    if (emittedWarnings.size >= MAX_EMITTED_WARNINGS) {
+      warningsSuppressed = true
+      console.warn(
+        `cf-og: reached ${MAX_EMITTED_WARNINGS} unique warnings; suppressing further console warnings.`,
+      )
+      return
+    }
+    emittedWarnings.add(msg)
+    console.warn(msg)
   }
 
   return {
@@ -354,30 +377,59 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
 }
 
 function getCachedHtmlRenderer(options: HtmlImageResponseOptions): HtmlOgRenderer {
-  const key = options.atlas as object | undefined
-  if (!key) {
-    throw new Error('cf-og: ImageResponse requires `renderer` or `wasm`/`atlas`/`meta`')
+  if (!options.wasm || !options.atlas || !options.meta) {
+    throw new Error(
+      'cf-og: ImageResponse requires `wasm`, `atlas`, and `meta` when `renderer` is omitted',
+    )
   }
-  let cached = htmlRendererCache.get(key)
-  if (!cached) {
-    if (options.wasm && options.atlas && options.meta) {
-      cached = createHtmlRenderer({
-        wasm: options.wasm,
-        atlas: options.atlas,
-        template: options.template,
-        meta: options.meta,
-        maxWidth: options.maxWidth,
-        maxHeight: options.maxHeight,
-      })
-    }
-    else {
-      throw new Error(
-        'cf-og: ImageResponse requires `wasm`, `atlas`, and `meta` when `renderer` is omitted',
-      )
-    }
-    htmlRendererCache.set(key, cached)
+  const key = options.atlas as object
+  const template = options.template ?? null
+  const meta = options.meta
+  let entries = htmlRendererCache.get(key)
+  if (!entries) {
+    entries = []
+    htmlRendererCache.set(key, entries)
   }
-  return cached
+  const hitIdx = entries.findIndex(entry =>
+    entry.wasm === options.wasm
+    && entry.template === template
+    && entry.meta === meta
+    && entry.metaWidth === meta.width
+    && entry.metaHeight === meta.height
+    && entry.bandHeight === meta.bandHeight
+    && entry.maxWidth === options.maxWidth
+    && entry.maxHeight === options.maxHeight)
+  if (hitIdx !== -1) {
+    const hit = entries[hitIdx]!
+    if (hitIdx !== entries.length - 1) {
+      entries.splice(hitIdx, 1)
+      entries.push(hit)
+    }
+    return hit.renderer
+  }
+  const renderer = createHtmlRenderer({
+    wasm: options.wasm,
+    atlas: options.atlas,
+    template,
+    meta,
+    maxWidth: options.maxWidth,
+    maxHeight: options.maxHeight,
+  })
+  if (entries.length >= MAX_RENDERERS_PER_ATLAS) {
+    entries.shift()
+  }
+  entries.push({
+    wasm: options.wasm,
+    template,
+    meta,
+    metaWidth: meta.width,
+    metaHeight: meta.height,
+    bandHeight: meta.bandHeight,
+    maxWidth: options.maxWidth,
+    maxHeight: options.maxHeight,
+    renderer,
+  })
+  return renderer
 }
 
 /**

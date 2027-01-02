@@ -427,11 +427,18 @@ export async function buildFontAtlas(spec: {
   const spriteList: SpriteEntryData[] = []
   const spritesMeta: Record<string, number> = {}
   for (const [name, entry] of Object.entries(spec.sprites ?? {})) {
-    spritesMeta[name] = spriteList.length
+    if (!entry || (typeof entry !== 'string' && typeof entry !== 'object')) {
+      throw new Error(
+        `cf-og: invalid sprite entry "${name}" (expected SVG string, { svg, width? }, or { data, width, height })`,
+      )
+    }
     if (typeof entry === 'string' || 'svg' in entry) {
       const svg = typeof entry === 'string'
         ? entry
         : entry.svg
+      if (typeof svg !== 'string' || svg.trim().length === 0) {
+        throw new Error(`cf-og: sprite "${name}" has an empty or non-string SVG`)
+      }
       const targetW = typeof entry === 'object'
         ? entry.width
         : undefined
@@ -442,6 +449,7 @@ export async function buildFontAtlas(spec: {
         font: { fontBuffers: allFontBuffers, loadSystemFonts: false },
         fitTo,
       }).render()
+      spritesMeta[name] = spriteList.length
       spriteList.push({
         name,
         width: r.width,
@@ -449,13 +457,33 @@ export async function buildFontAtlas(spec: {
         data: r.pixels,
       })
     }
-    else if ('data' in entry && entry.width && entry.height) {
+    else if ('data' in entry) {
+      const w = entry.width
+      const h = entry.height
+      if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0) {
+        throw new Error(
+          `cf-og: sprite "${name}" must have positive integer width and height (got ${w}x${h})`,
+        )
+      }
+      const data = new Uint8Array(entry.data)
+      const expectedLen = w * h * 4
+      if (data.length !== expectedLen) {
+        throw new Error(
+          `cf-og: sprite "${name}" RGBA buffer length (${data.length}) does not match ${w}x${h}x4 (${expectedLen})`,
+        )
+      }
+      spritesMeta[name] = spriteList.length
       spriteList.push({
         name,
-        width: entry.width,
-        height: entry.height,
-        data: new Uint8Array(entry.data),
+        width: w,
+        height: h,
+        data,
       })
+    }
+    else {
+      throw new Error(
+        `cf-og: invalid sprite entry "${name}" (expected SVG string, { svg, width? }, or { data, width, height })`,
+      )
     }
   }
   const { atlas, stats } = buildAtlasV2({

@@ -168,11 +168,9 @@ export function normalizeVNodeToElementNode(input: OgVNode): ElementNode {
   }
 
   const nodes = normalizeVNodeList(input)
-  for (const ch of nodes) promoteTextBoxes(ch)
-
   const first = nodes[0]
-  if (nodes.length === 1 && first && typeof first === 'object') {
-    return first
-  }
-  return { type: 'box', props: {}, children: nodes }
+  const tree: ElementNode = nodes.length === 1 && first && typeof first === 'object'
+    ? first
+    : { type: 'box', props: {}, children: nodes }
+  return promoteTextBoxes(tree, true) as ElementNode
 }

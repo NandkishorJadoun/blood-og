@@ -688,7 +688,33 @@ pub fn og_render(
             if draws {
                 let ny = lay_get(scratch, ni, 1)
                 let nh = lay_get(scratch, ni, 3)
-                mark_dirty_bands(mut scratch, dirty_base, band_count, band_h.to_i64(), ny, nh, height)
+                if kind == NODE_TEXT {
+                    let lines = lay_get(scratch, ni, 6)
+                    if lines > 0 {
+                        let fslot = lay_get(scratch, ni, 5).to_u64()
+                        let lh = font_line_h(atlas, fslot)
+                        let asc = font_ascent(atlas, fslot)
+                        let desc = font_descent(atlas, fslot)
+                        let asc_above = if asc > 0 { asc } else { 0 }
+                        let desc_below = if desc < 0 { 0 - desc } else { desc }
+                        let base_off_cfg = rd_i16_le(manifest, no + 54)
+                        let base_off = if base_off_cfg != 0 { base_off_cfg } else { (lh + asc) / 2 }
+                        let pad_t = manifest[no + 28].to_i64()
+                        let text_top = ny + pad_t + base_off - asc_above
+                        let text_bot = ny + pad_t + (lines - 1) * lh + base_off + desc_below
+                        if debug || has_bg || has_b {
+                            let y0 = if nh > 0 && ny < text_top { ny } else { text_top }
+                            let y1 = if nh > 0 && ny + nh > text_bot { ny + nh } else { text_bot }
+                            mark_dirty_bands(mut scratch, dirty_base, band_count, band_h.to_i64(), y0, y1 - y0, height)
+                        } else {
+                            mark_dirty_bands(mut scratch, dirty_base, band_count, band_h.to_i64(), text_top, text_bot - text_top, height)
+                        }
+                    } else if debug || has_bg || has_b {
+                        mark_dirty_bands(mut scratch, dirty_base, band_count, band_h.to_i64(), ny, nh, height)
+                    }
+                } else {
+                    mark_dirty_bands(mut scratch, dirty_base, band_count, band_h.to_i64(), ny, nh, height)
+                }
             }
         }
     }

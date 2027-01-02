@@ -22,27 +22,34 @@ export interface ResvgModule {
 
 const require = createRequire(import.meta.url)
 let ResvgCtor: ResvgModule['Resvg'] | null = null
-let resvgReady = false
+let initPromise: Promise<ResvgModule['Resvg']> | null = null
 
 export async function ensureResvg(): Promise<ResvgModule['Resvg']> {
-  if (resvgReady && ResvgCtor)
+  if (ResvgCtor)
     return ResvgCtor
-  let mod: ResvgModule
-  try {
-    mod = require('@resvg/resvg-wasm') as ResvgModule
+  if (!initPromise) {
+    initPromise = (async () => {
+      let mod: ResvgModule
+      try {
+        mod = require('@resvg/resvg-wasm') as ResvgModule
+      }
+      catch (err) {
+        throw new Error(
+          `cf-og/build requires "@resvg/resvg-wasm" to rasterize backgrounds, glyphs, and SVG sprites. Install it with: pnpm add -D @resvg/resvg-wasm`,
+          { cause: err },
+        )
+      }
+      const wasmPath = path.join(
+        path.dirname(require.resolve('@resvg/resvg-wasm')),
+        'index_bg.wasm',
+      )
+      await mod.initWasm(fs.readFileSync(wasmPath))
+      ResvgCtor = mod.Resvg
+      return ResvgCtor
+    })().catch((err) => {
+      initPromise = null
+      throw err
+    })
   }
-  catch (err) {
-    throw new Error(
-      `cf-og/build requires "@resvg/resvg-wasm" to rasterize backgrounds, glyphs, and SVG sprites. Install it with: pnpm add -D @resvg/resvg-wasm`,
-      { cause: err },
-    )
-  }
-  const wasmPath = path.join(
-    path.dirname(require.resolve('@resvg/resvg-wasm')),
-    'index_bg.wasm',
-  )
-  await mod.initWasm(fs.readFileSync(wasmPath))
-  ResvgCtor = mod.Resvg
-  resvgReady = true
-  return ResvgCtor
+  return initPromise
 }

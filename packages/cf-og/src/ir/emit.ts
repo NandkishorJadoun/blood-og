@@ -50,6 +50,44 @@ import { normalizeVNodeToElementNode } from './vnode.js'
 
 const textEncoder = new TextEncoder()
 
+const FONT_WEIGHT_KEYWORDS: Record<string, number> = {
+  thin: 100,
+  hairline: 100,
+  extralight: 200,
+  ultralight: 200,
+  light: 300,
+  normal: 400,
+  regular: 400,
+  medium: 500,
+  semibold: 600,
+  demibold: 600,
+  bold: 700,
+  extrabold: 800,
+  ultrabold: 800,
+  black: 900,
+  heavy: 900,
+}
+
+function parseFontWeight(val: number | string | undefined): number | undefined {
+  if (val == null)
+    return undefined
+  if (typeof val === 'number') {
+    return Number.isFinite(val)
+      ? val
+      : undefined
+  }
+  const s = String(val).trim().toLowerCase()
+  if (!s)
+    return undefined
+  const kw = FONT_WEIGHT_KEYWORDS[s]
+  if (kw !== undefined)
+    return kw
+  const n = Number(s)
+  return Number.isFinite(n)
+    ? n
+    : undefined
+}
+
 interface IRNode {
   kind: number
   flags: number
@@ -153,9 +191,7 @@ export function compileTreeToIR({
       : ''
     const fontName = rawFam || inheritedFont
     const size = parsePx(style.fontSize, 20)
-    const weight = style.fontWeight != null
-      ? Number(style.fontWeight)
-      : undefined
+    const weight = parseFontWeight(style.fontWeight)
     const match = matchPrebakedFont(fontCatalog, fontName, size, weight)
     const matched = fontCatalog[match.index]
     if (matched) {
@@ -249,7 +285,7 @@ export function compileTreeToIR({
       ? item.inheritedColor
       : rawFgColor
     const bgRaw = style.backgroundColor ?? style.background ?? null
-    const rootGrad = ni === 0 && solidBg
+    const rootGrad = ni === 0 && kind === NODE_BOX && solidBg
       ? parseLinearGradient(bgRaw)
       : null
     let bgRgba = 0
@@ -307,9 +343,12 @@ export function compileTreeToIR({
         staticStr = addStaticString(inlineValues[slotName] ?? '')
       }
       else {
-        const txt = el.children.map(c => (typeof c === 'string'
-          ? c
-          : '')).join('')
+        const collectNodeText = (node: ElementNode | string): string => {
+          if (typeof node === 'string')
+            return node
+          return (node.children ?? []).map(collectNodeText).join('')
+        }
+        const txt = el.children.map(collectNodeText).join('')
         if (txt.length > 0) {
           flags |= FLAG_STATIC_TEXT
           staticStr = addStaticString(txt)
@@ -364,19 +403,27 @@ export function compileTreeToIR({
     let firstChild = NONE_U16
     let childCount = 0
     if (kind === NODE_BOX) {
-      const elemKids = (el.children ?? []).filter(
+      const rawElemKids = (el.children ?? []).filter(
         (c): c is ElementNode => c != null && typeof c === 'object',
-      ).map((kid): ElementNode => {
+      )
+      const marginRefSize = nodeW > 0
+        ? nodeW - pad.left - pad.right
+        : item.parentW - pad.left - pad.right
+      const kidMargins = rawElemKids.map((kid) => {
+        const ks = kid.props?.style ?? {}
+        if (String(ks.position ?? '').toLowerCase() === 'absolute')
+          return { top: 0, right: 0, bottom: 0, left: 0 }
+        return parseMargin(ks, {
+          canvasW: width,
+          canvasH: height,
+          refSize: marginRefSize,
+        })
+      })
+      const elemKids = rawElemKids.map((kid, idx): ElementNode => {
         const ks = kid.props?.style ?? {}
         if (String(ks.position ?? '').toLowerCase() === 'absolute')
           return kid
-        const m = parseMargin(ks, {
-          canvasW: width,
-          canvasH: height,
-          refSize: nodeW > 0
-            ? nodeW - pad.left - pad.right
-            : item.parentW - pad.left - pad.right,
-        })
+        const m = kidMargins[idx]!
         if (m.top === 0 && m.right === 0 && m.bottom === 0 && m.left === 0)
           return kid
         const innerStyle: StyleSpec = { ...ks }
@@ -428,25 +475,41 @@ export function compileTreeToIR({
         if (isRow && !(flags & FLAG_FLEX_WRAP)) {
           let fixedSum = 0
           let growSum = 0
-          for (const kid of elemKids) {
+          let flowCount = 0
+          for (let i = 0; i < rawElemKids.length; i++) {
+            const kid = rawElemKids[i]!
             const ks = kid.props?.style ?? {}
             if (String(ks.position ?? '').toLowerCase() === 'absolute')
               continue
+            flowCount++
+            const m = kidMargins[i]!
             const kg = Number(ks.flexGrow ?? 0)
-            const kw = Math.round(
+            const rawKw = Math.round(
               parsePx(ks.width ?? kid.props?.width, 0, {
                 canvasW: width,
                 canvasH: height,
                 refSize: innerW,
               }),
             )
-            if (kg > 0)
+            const kidIsContentBox = String(ks.boxSizing ?? 'border-box').trim().toLowerCase() === 'content-box'
+            let kw = rawKw
+            if (kw > 0 && kidIsContentBox) {
+              const kp = parsePadding(ks, { canvasW: width, canvasH: height, refSize: innerW })
+              const kb = parseBorder(ks, fgColor)
+              kw += kp.left + kp.right + kb.width * 2
+            }
+            if (kg > 0) {
               growSum += kg
-            else if (kw > 0)
-              fixedSum += kw
+            }
+            else if (kw > 0) {
+              fixedSum += kw + m.left + m.right
+            }
+            else {
+              fixedSum += m.left + m.right
+            }
           }
-          const gaps = elemKids.length > 1
-            ? gapMain * (elemKids.length - 1)
+          const gaps = flowCount > 1
+            ? gapMain * (flowCount - 1)
             : 0
           if (growSum > 0) {
             growKidW = Math.max(0, Math.floor((innerW - fixedSum - gaps) / growSum))

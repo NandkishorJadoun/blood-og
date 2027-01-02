@@ -1,15 +1,29 @@
 import type { ElementNode, ElementProps, StyleSpec } from './types.js'
-import { parseInlineStyle } from './css.js'
+import { parseInlineStyle, parseLinearGradient } from './css.js'
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: '\'',
+  nbsp: ' ',
+}
 
 function decodeHtmlEntities(str: string): string {
-  return str
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, '\'')
-    .replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, n: string) => String.fromCodePoint(Number.parseInt(n, 16)))
+  return str.replace(
+    /&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|(amp|lt|gt|quot|apos|nbsp));/g,
+    (match, dec?: string, hex?: string, named?: string) => {
+      if (named)
+        return NAMED_HTML_ENTITIES[named] ?? match
+      const cp = dec != null
+        ? Number.parseInt(dec, 10)
+        : Number.parseInt(hex!, 16)
+      if (cp >= 0 && cp <= 0x10FFFF)
+        return String.fromCodePoint(cp)
+      return match
+    },
+  )
 }
 
 const VOID_TAGS = new Set([
@@ -84,42 +98,126 @@ function hasFlexAlign(style: StyleSpec | undefined): boolean {
   )
 }
 
+function hasRootGradientBg(style: StyleSpec | undefined): boolean {
+  if (!style)
+    return false
+  const bgRaw = style.backgroundColor ?? style.background ?? null
+  return parseLinearGradient(bgRaw) !== null
+}
+
+function pickTextStyle(style: StyleSpec | undefined): StyleSpec {
+  const childStyle: StyleSpec = {}
+  if (style) {
+    for (const key of TEXT_STYLE_KEYS) {
+      if (style[key] !== undefined)
+        (childStyle as Record<string, unknown>)[key] = style[key]
+    }
+  }
+  return childStyle
+}
+
+function makeImplicitTextChild(node: ElementNode, children: string[]): ElementNode {
+  const childProps: ElementProps = {
+    style: pickTextStyle(node.props.style),
+  }
+  if (node.props.maxLines !== undefined)
+    childProps.maxLines = node.props.maxLines
+  if (node.props.uppercase !== undefined)
+    childProps.uppercase = node.props.uppercase
+  return {
+    type: 'text',
+    props: childProps,
+    children,
+  }
+}
+
+function collectTextStrings(node: ElementNode | string, out: string[]): void {
+  if (typeof node === 'string') {
+    if (node.length > 0)
+      out.push(node)
+    return
+  }
+  for (const ch of node.children) {
+    collectTextStrings(ch, out)
+  }
+}
+
+function appendHtmlText(parent: ElementNode, raw: string, beforeTag: string | null): void {
+  const decoded = decodeHtmlEntities(raw)
+  const trimmed = decoded.trim()
+  if (!trimmed)
+    return
+  const prev = parent.children[parent.children.length - 1]
+  const needLead = prev !== undefined && prev !== '\n' && /^\s/.test(decoded)
+  const needTrail = beforeTag !== null
+    && beforeTag !== 'br'
+    && beforeTag !== '/'
+    && /\s$/.test(decoded)
+  parent.children.push(`${needLead ? ' ' : ''}${trimmed}${needTrail ? ' ' : ''}`)
+}
+
+function peekNextTag(src: string, lt: number): string | null {
+  if (lt < 0)
+    return null
+  if (src[lt + 1] === '/')
+    return '/'
+  return src.slice(lt + 1).match(/^([\w-]+)/)?.[1]?.toLowerCase() ?? null
+}
+
 // Promote <div> elements that contain ONLY text strings (no child elements) to "text" nodes.
-// When flex alignment (`justifyContent` / `alignItems`) is present, keep the outer "box" so
-// flex layout runs, and wrap the text strings in an implicit child "text" node.
-export function promoteTextBoxes(node: ElementNode | string): ElementNode | string {
+// When flex alignment (`justifyContent` / `alignItems`) or a root linear-gradient background
+// is present, keep the outer "box" so flex layout and root gradient rendering run, and wrap
+// the text strings in an implicit child "text" node.
+// Mixed text + element children inside a box wrap non-empty string runs into implicit text
+// children, and nested element children inside a text node are flattened to their text strings.
+export function promoteTextBoxes(node: ElementNode | string, isRoot = false): ElementNode | string {
   if (!node || typeof node !== 'object')
     return node
-  node.children = node.children.map(promoteTextBoxes)
-  if (
+  node.children = node.children.map(ch => promoteTextBoxes(ch, false))
+  if (node.type === 'text' && node.children.some(c => c !== null && typeof c === 'object')) {
+    const flat: string[] = []
+    for (const ch of node.children) {
+      collectTextStrings(ch, flat)
+    }
+    node.children = flat
+  }
+  else if (
     node.type === 'box'
     && !node.props.slot
     && node.children.length > 0
-    && node.children.every(c => typeof c === 'string')
   ) {
-    if (hasFlexAlign(node.props.style)) {
-      const childStyle: StyleSpec = {}
-      if (node.props.style) {
-        for (const key of TEXT_STYLE_KEYS) {
-          if (node.props.style[key] !== undefined)
-            (childStyle as Record<string, unknown>)[key] = node.props.style[key]
+    if (node.children.every(c => typeof c === 'string')) {
+      if (hasFlexAlign(node.props.style) || (isRoot && hasRootGradientBg(node.props.style))) {
+        node.children = [
+          makeImplicitTextChild(node, [...node.children]),
+        ]
+      }
+      else {
+        node.type = 'text'
+      }
+    }
+    else if (node.children.some(c => typeof c === 'string')) {
+      const nextChildren: Array<ElementNode | string> = []
+      let run: string[] = []
+      const flushRun = (): void => {
+        if (run.length > 0) {
+          if (run.some(s => s.trim().length > 0)) {
+            nextChildren.push(makeImplicitTextChild(node, run))
+          }
+          run = []
         }
       }
-      const childProps: ElementProps = { style: childStyle }
-      if (node.props.maxLines !== undefined)
-        childProps.maxLines = node.props.maxLines
-      if (node.props.uppercase !== undefined)
-        childProps.uppercase = node.props.uppercase
-      node.children = [
-        {
-          type: 'text',
-          props: childProps,
-          children: [...node.children],
-        },
-      ]
-    }
-    else {
-      node.type = 'text'
+      for (const ch of node.children) {
+        if (typeof ch === 'string') {
+          run.push(ch)
+        }
+        else {
+          flushRun()
+          nextChildren.push(ch)
+        }
+      }
+      flushRun()
+      node.children = nextChildren
     }
   }
   return node
@@ -134,16 +232,11 @@ export function parseTemplateHtml(html: string): ElementNode {
   while (i < src.length) {
     const lt = src.indexOf('<', i)
     if (lt < 0) {
-      const text = decodeHtmlEntities(src.slice(i))
-      if (text.trim())
-        stack[stack.length - 1]!.children.push(text.trim())
+      appendHtmlText(stack[stack.length - 1]!, src.slice(i), null)
       break
     }
     if (lt > i) {
-      const raw = src.slice(i, lt)
-      const text = decodeHtmlEntities(raw)
-      if (text.trim())
-        stack[stack.length - 1]!.children.push(text.trim())
+      appendHtmlText(stack[stack.length - 1]!, src.slice(i, lt), peekNextTag(src, lt))
     }
 
     // Skip raw <svg ...>...</svg> blocks so vector primitives don't become empty flex boxes
@@ -203,10 +296,9 @@ export function parseTemplateHtml(html: string): ElementNode {
     i = gt + 1
   }
 
-  for (const ch of root.children) promoteTextBoxes(ch)
-
   const first = root.children[0]
-  return root.children.length === 1 && first && typeof first === 'object'
+  const tree: ElementNode = root.children.length === 1 && first && typeof first === 'object'
     ? first
     : { type: 'box', props: {}, children: root.children }
+  return promoteTextBoxes(tree, true) as ElementNode
 }

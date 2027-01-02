@@ -384,21 +384,20 @@ export function generateVirtualModuleSource(
   const atlasImport = JSON.stringify(toPosixPath(assets.atlasPath))
   const wasmImport = JSON.stringify(wasmModule)
   const metaLiteral = JSON.stringify(assets.meta, null, 2)
-  const templateImportLine = assets.templatePath
+  const templateDeclLine = assets.templatePath
     ? `import template from ${JSON.stringify(toPosixPath(assets.templatePath))};\n`
-    : ''
-  const exportedAssets = assets.templatePath ? 'wasm, template, atlas' : 'wasm, atlas'
+    : 'const template = undefined;\n'
   const templateOptionLine = assets.templatePath ? '    template,\n' : ''
 
   return `import wasm from ${wasmImport};
-${templateImportLine}import atlas from ${atlasImport};
+${templateDeclLine}import atlas from ${atlasImport};
 import {
   ImageResponse as BaseImageResponse,
   createHtmlRenderer,
 } from "cf-og";
 
 export const meta = ${metaLiteral};
-export { ${exportedAssets} };
+export { wasm, template, atlas };
 
 let _htmlRenderer;
 function getHtmlRenderer() {
@@ -435,28 +434,34 @@ export function cfOg(options: CfOgPluginOptions = {}): VitePluginLike {
 
   let rootDir = process.cwd()
   let assets: PreparedCfOgAssets | null = null
+  let lastWatchFiles: string[] = []
   let pending: Promise<PreparedCfOgAssets> | null = null
+  let buildGen = 0
 
-  const ensureAssets = async (forceRefresh = false): Promise<PreparedCfOgAssets> => {
-    if (forceRefresh) {
-      pending = null
-      assets = null
-    }
-    if (assets)
-      return assets
-    if (!pending) {
-      pending = prepareCfOgAssets(options, rootDir).then(
-        (res) => {
+  const ensureAssets = (forceRefresh = false): Promise<PreparedCfOgAssets> => {
+    if (!forceRefresh && assets)
+      return Promise.resolve(assets)
+    if (!forceRefresh && pending)
+      return pending
+    const gen = ++buildGen
+    const run = prepareCfOgAssets(options, rootDir).then(
+      (res) => {
+        if (gen === buildGen) {
           assets = res
-          return res
-        },
-        (err) => {
+          lastWatchFiles = res.watchFiles
           pending = null
-          throw err
-        },
-      )
-    }
-    return pending
+        }
+        return pending ?? assets ?? res
+      },
+      (err) => {
+        if (gen === buildGen) {
+          pending = null
+        }
+        throw err
+      },
+    )
+    pending = run
+    return run
   }
 
   return {
@@ -487,8 +492,7 @@ export function cfOg(options: CfOgPluginOptions = {}): VitePluginLike {
     },
     async handleHotUpdate(ctx) {
       const changed = path.resolve(ctx.file)
-      const current = assets
-      if (!current || !current.watchFiles.includes(changed)) {
+      if (!lastWatchFiles.includes(changed)) {
         return
       }
       await ensureAssets(true)
