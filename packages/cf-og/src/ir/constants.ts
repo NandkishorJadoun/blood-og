@@ -14,9 +14,7 @@ export const FLAG_POS_ABS = 32
 export const FLAG_HAS_BG = 64
 export const FLAG_STATIC_TEXT = 128
 
-export const XFLAG_WIDTH_STEP = 1
 export const XFLAG_ELLIPSIS = 4
-export const XFLAG_FLEX_SHRINK = 8
 
 export const MFLAG_SOLID_BG = 1
 export const MFLAG_ROOT_GRAD = 2

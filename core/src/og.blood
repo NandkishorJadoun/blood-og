@@ -8,14 +8,14 @@ namespace cf_og
 //     `crc_table` (256 u32), `hash` (8192 u32),
 //     and `scratch` (layout + style + dirty band flags + slot index table)
 //     once per isolate via `blood_alloc`.
-//   - Immutable `template.bin` ("BOGT"), `atlas.bin` ("BOGA" v2), and
-//     `manifest.bin` ("BOGF" v2) are loaded into linear memory once per isolate.
+//   - Immutable `template.bin` ("BOGT", optional) and `atlas.bin` ("BOGA" v2) are
+//     loaded into linear memory once per isolate; `BOGF` v2 IR is compiled per request.
 //   - Every request:
-//       1. Indexes the BOGP payload slots in O(S) and patches per-node style overrides.
+//       1. Indexes the BOGP payload slots in O(S).
 //       2. Runs a non-recursive 2-pass Mini-Flex layout (bottom-up measure, top-down arrange)
 //          over flat 64-byte IR nodes with explicit `\n`, word wrap, ellipsis truncation,
-//          width-measured font-size stepping, flexWrap, gap, padding, alignItems,
-//          justifyContent, flexGrow, position: absolute, and hideIfEmpty.
+//          flexWrap, gap, padding, alignItems, justifyContent, flexGrow,
+//          position: absolute, and hideIfEmpty.
 //       3. Tracks exact dirty horizontal bands, copying static RGB pixels ONLY for dirty bands.
 //       4. Composites anti-aliased rounded rects, borders, SDF-clipped RGBA sprites/avatars,
 //          and O(log N) binary-searched atlas glyphs using Porter-Duff source-over alpha
@@ -73,52 +73,6 @@ fn resolve_text_source(
         let len = scratch[slt_base + slot_idx * SLT_STRIDE + 2].to_u64()
         let end = if off + len <= payload.len() { off + len } else { payload.len() }
         (false, off, end)
-    }
-}
-
-// Choose effective font slot using width/line overflow stepping (when XFLAG_WIDTH_STEP set)
-// or byte-length fallback.
-@overflow(wrap)
-fn resolve_node_font(
-    manifest: [u8],
-    no: u64,
-    atlas: [u8],
-    data: [u8],
-    start: u64,
-    end: u64,
-    avail_w: i64,
-    max_lines: u64,
-    upper: bool,
-    ls_q8: i64,
-) -> u64 {
-    let f0 = rd_u16_le(manifest, no + 14).to_u64()
-    let alt1 = manifest[no + 49]
-    let alt2 = manifest[no + 50]
-    if alt1 == NONE_U8 && alt2 == NONE_U8 {
-        return f0
-    }
-    let xflags = rd_u16_le(manifest, no + 62)
-    if (xflags & XFLAG_WIDTH_STEP) != 0u32 && avail_w > 0 {
-        let (_l0, w0, ov0) = measure_wrapped_text(atlas, f0, data, start, end, avail_w, max_lines, upper, ls_q8)
-        let fits0 = !ov0 && (max_lines != 1 || w0 <= avail_w)
-        if fits0 {
-            return f0
-        }
-        if alt1 != NONE_U8 {
-            let f1 = alt1.to_u64()
-            let (_l1, w1, ov1) = measure_wrapped_text(atlas, f1, data, start, end, avail_w, max_lines, upper, ls_q8)
-            let fits1 = !ov1 && (max_lines != 1 || w1 <= avail_w)
-            if fits1 || alt2 == NONE_U8 {
-                return f1
-            }
-        }
-        if alt2 != NONE_U8 {
-            return alt2.to_u64()
-        }
-        f0
-    } else {
-        // Fallback: byte length thresholds encoded in static_str_off/len? No, just step by overflow if avail_w > 0.
-        f0
     }
 }
 
@@ -210,7 +164,6 @@ pub fn og_render(
     let p_flags = payload[4]
     let debug = (p_flags & PAYLOAD_DEBUG) != 0u8
     let p_slot_count = rd_u16_le(payload, 6).to_u64()
-    let p_ovr_count = rd_u16_le(payload, 8).to_u64()
 
     // Check buffer capacities
     let sty_base = node_count * LAY_STRIDE
@@ -241,9 +194,9 @@ pub fn og_render(
         scratch[base + 1] = 0u32
         scratch[base + 2] = 0u32
     }
-    let ovr_pos = loop (si: u64 = 0, pos: u64 = PAYLOAD_HDR_SIZE) {
+    loop (si: u64 = 0, pos: u64 = PAYLOAD_HDR_SIZE) {
         if si >= p_slot_count || pos + 5 > payload.len() {
-            break pos
+            break
         }
         let kind = payload[pos]
         let len = rd_u32_le(payload, pos + 1).to_u64()
@@ -276,33 +229,6 @@ pub fn og_render(
         lay_set(mut scratch, ni, 5, rd_u16_le(manifest, no + 14).to_i64())
         lay_set(mut scratch, ni, 6, 0)
         lay_set(mut scratch, ni, 7, 0)
-    }
-
-    // Apply per-request style/visibility overrides from payload
-    for oi in 0u64..p_ovr_count {
-        let op = ovr_pos + oi * OVERRIDE_STRIDE
-        if op + OVERRIDE_STRIDE <= payload.len() {
-            let ni = rd_u16_le(payload, op).to_u64()
-            if ni < node_count {
-                let prop = payload[op + 2]
-                if prop == OVR_VISIBLE {
-                    let cur = sty_get(scratch, sty_base, ni, 3) & 0xFFu32
-                    let vis_bit = if payload[op + 3] != 0u8 { 0x100u32 } else { 0u32 }
-                    sty_set(mut scratch, sty_base, ni, 3, cur | vis_bit)
-                } else if prop == OVR_FG_RGBA {
-                    sty_set(mut scratch, sty_base, ni, 0, rd_u32_le(payload, op + 3))
-                } else if prop == OVR_BG_RGBA {
-                    sty_set(mut scratch, sty_base, ni, 1, rd_u32_le(payload, op + 3))
-                } else if prop == OVR_BORDER_RGBA {
-                    sty_set(mut scratch, sty_base, ni, 2, rd_u32_le(payload, op + 3))
-                } else if prop == OVR_OPACITY {
-                    let cur = sty_get(scratch, sty_base, ni, 3) & 0x100u32
-                    sty_set(mut scratch, sty_base, ni, 3, cur | payload[op + 3].to_u32())
-                } else if prop == OVR_SPRITE {
-                    sty_set(mut scratch, sty_base, ni, 4, rd_u16_le(payload, op + 3))
-                }
-            }
-        }
     }
 
     // -----------------------------------------------------------------------
@@ -346,14 +272,13 @@ pub fn og_render(
                 lay_set(mut scratch, ni, 3, 0)
                 lay_set(mut scratch, ni, 4, 0)
             } else {
-                let (lines, widest, fslot) = if is_static {
-                    let f = resolve_node_font(manifest, no, atlas, manifest, s_off, s_end, avail_inner_w, max_lines, upper, ls_q8)
-                    let (lc, wd, _ov) = measure_wrapped_text(atlas, f, manifest, s_off, s_end, avail_inner_w, max_lines, upper, ls_q8)
-                    (lc, wd, f)
+                let fslot = rd_u16_le(manifest, no + 14).to_u64()
+                let (lines, widest) = if is_static {
+                    let (lc, wd, _ov) = measure_wrapped_text(atlas, fslot, manifest, s_off, s_end, avail_inner_w, max_lines, upper, ls_q8)
+                    (lc, wd)
                 } else {
-                    let f = resolve_node_font(manifest, no, atlas, payload, s_off, s_end, avail_inner_w, max_lines, upper, ls_q8)
-                    let (lc, wd, _ov) = measure_wrapped_text(atlas, f, payload, s_off, s_end, avail_inner_w, max_lines, upper, ls_q8)
-                    (lc, wd, f)
+                    let (lc, wd, _ov) = measure_wrapped_text(atlas, fslot, payload, s_off, s_end, avail_inner_w, max_lines, upper, ls_q8)
+                    (lc, wd)
                 }
                 let lh = font_line_h(atlas, fslot)
                 let cw = widest + pad_l + pad_r
@@ -649,14 +574,13 @@ pub fn og_render(
                                         let k_pl = manifest[kno + 31].to_i64()
                                         let inner_kw = if nw > k_pl + k_pr { nw - k_pl - k_pr } else { 0 }
                                         let (is_st, so, se) = resolve_text_source(manifest, kno, str_table_off, payload, scratch, slt_base)
-                                        let (lc, wd, fs) = if is_st {
-                                            let f = resolve_node_font(manifest, kno, atlas, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
-                                            let (l, w, _ov) = measure_wrapped_text(atlas, f, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
-                                            (l, w, f)
+                                        let fs = rd_u16_le(manifest, kno + 14).to_u64()
+                                        let (lc, wd) = if is_st {
+                                            let (l, w, _ov) = measure_wrapped_text(atlas, fs, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
+                                            (l, w)
                                         } else {
-                                            let f = resolve_node_font(manifest, kno, atlas, payload, so, se, inner_kw, k_ml, k_upper, k_ls)
-                                            let (l, w, _ov) = measure_wrapped_text(atlas, f, payload, so, se, inner_kw, k_ml, k_upper, k_ls)
-                                            (l, w, f)
+                                            let (l, w, _ov) = measure_wrapped_text(atlas, fs, payload, so, se, inner_kw, k_ml, k_upper, k_ls)
+                                            (l, w)
                                         }
                                         if rd_i16_le(manifest, kno + 22) <= 0 {
                                             lay_set(mut scratch, kn, 3, lc.to_i64() * font_line_h(atlas, fs) + k_pt + k_pb)
@@ -704,14 +628,13 @@ pub fn og_render(
                                             let k_pl = manifest[kno + 31].to_i64()
                                             let inner_kw = if nw > k_pl + k_pr { nw - k_pl - k_pr } else { 0 }
                                             let (is_st, so, se) = resolve_text_source(manifest, kno, str_table_off, payload, scratch, slt_base)
-                                            let (lc, wd, fs) = if is_st {
-                                                let f = resolve_node_font(manifest, kno, atlas, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
-                                                let (l, w, _ov) = measure_wrapped_text(atlas, f, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
-                                                (l, w, f)
+                                            let fs = rd_u16_le(manifest, kno + 14).to_u64()
+                                            let (lc, wd) = if is_st {
+                                                let (l, w, _ov) = measure_wrapped_text(atlas, fs, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
+                                                (l, w)
                                             } else {
-                                                let f = resolve_node_font(manifest, kno, atlas, payload, so, se, inner_kw, k_ml, k_upper, k_ls)
-                                                let (l, w, _ov) = measure_wrapped_text(atlas, f, payload, so, se, inner_kw, k_ml, k_upper, k_ls)
-                                                (l, w, f)
+                                                let (l, w, _ov) = measure_wrapped_text(atlas, fs, payload, so, se, inner_kw, k_ml, k_upper, k_ls)
+                                                (l, w)
                                             }
                                             if rd_i16_le(manifest, kno + 22) <= 0 {
                                                 lay_set(mut scratch, kn, 3, lc.to_i64() * font_line_h(atlas, fs) + k_pt + k_pb)

@@ -158,7 +158,7 @@ describe('iR compilation for margin, box-sizing, line-height, and currentColor',
   }
 
   it('desugars flow margins into wrapper padding and offsets absolute margins', () => {
-    const { tree } = parseTemplateHtml(`
+    const tree = parseTemplateHtml(`
       <div style="display:flex;width:400px;height:200px;">
         <div id="flow" style="margin:10px 20px 30px 40px;flex-grow:1;width:100px;height:50px;"></div>
         <div id="abs" style="position:absolute;left:15px;top:25px;margin:5px 0 0 8px;width:40px;height:40px;"></div>
@@ -185,7 +185,7 @@ describe('iR compilation for margin, box-sizing, line-height, and currentColor',
   })
 
   it('applies box-sizing border-box (default) and content-box', () => {
-    const { tree } = parseTemplateHtml(`
+    const tree = parseTemplateHtml(`
       <div style="display:flex;width:800px;height:400px;">
         <div id="bb" style="width:200px;height:100px;padding:10px;border:2px solid navy;"></div>
         <div id="cb" style="box-sizing:content-box;width:200px;height:100px;padding:10px 15px;border:2px solid coral;max-width:250px;max-height:150px;"></div>
@@ -205,25 +205,8 @@ describe('iR compilation for margin, box-sizing, line-height, and currentColor',
     expect(cb.borderRgba).toBe(parseColorRgba('coral'))
   })
 
-  it('preserves exact small px line-height without re-multiplying by font-size', () => {
-    const { tree } = parseTemplateHtml(`
-      <div style="display:flex;width:400px;height:100px;">
-        <span style="font-size:20px;line-height:2px;">Tiny</span>
-        <span style="font-size:20px;line-height:150%;">Pct</span>
-      </div>
-    `)
-    const ir = compileTreeToIR({
-      tree,
-      width: 400,
-      height: 100,
-      fontNames: ['inter'],
-    })
-    expect(ir.fontSlotList[0]?.lineHeight).toBe(2)
-    expect(ir.fontSlotList[1]?.lineHeight).toBe(30)
-  })
-
   it('resolves currentColor for color, background, and border', () => {
-    const { tree } = parseTemplateHtml(`
+    const tree = parseTemplateHtml(`
       <div style="display:flex;color:crimson;width:400px;height:100px;">
         <div id="child" style="color:currentColor;background-color:currentColor;border:2px solid currentColor;width:50px;height:50px;"></div>
       </div>
@@ -281,7 +264,7 @@ describe('font-family fallback lists and unbaked size warnings', () => {
     const readFontSlot = (manifest: Uint8Array, idx: number) =>
       new DataView(manifest.buffer, manifest.byteOffset, manifest.byteLength).getUint16(32 + idx * 64 + 14, true)
 
-    const { tree } = parseTemplateHtml(`
+    const tree = parseTemplateHtml(`
       <div style="display:flex;flex-direction:column;width:600px;height:300px;font-family:'Unknown', 'jakarta', sans-serif;">
         <p id="inherited" style="font-size:24px;">Inherited</p>
         <span id="mono" style="font-family:'JetBrains Mono', monospace;font-size:16px;">Code</span>
@@ -309,7 +292,7 @@ describe('font-family fallback lists and unbaked size warnings', () => {
   })
 
   it('deduplicates warnings and warns when no font-family matches', () => {
-    const { tree } = parseTemplateHtml(`
+    const tree = parseTemplateHtml(`
       <div style="display:flex;flex-direction:column;width:600px;height:200px;">
         <p style="font-family:'DoesNotExist';font-size:32px;">One</p>
         <p style="font-family:'DoesNotExist';font-size:32px;">Two</p>
@@ -330,40 +313,24 @@ describe('font-family fallback lists and unbaked size warnings', () => {
     expect(ir.warnings[0]).toContain('newsreader, jakarta, ibm-plex-mono')
     expect(ir.warnings[1]).toContain('font-size 32px')
   })
-
-  it('resolves font-family fallback lists at build time', () => {
-    const { tree } = parseTemplateHtml(`
-      <div style="display:flex;width:400px;height:100px;">
-        <p style="font-family:'Inter', 'Newsreader', serif;font-size:24px;">Hello</p>
-      </div>
-    `)
-    const ir = compileTreeToIR({
-      tree,
-      width: 400,
-      height: 100,
-      fontNames: ['jakarta', 'newsreader'],
-    })
-    expect(ir.fontSlotList[0]?.font).toBe('newsreader')
-  })
 })
 
 describe('hTML template parsing', () => {
-  it('separates static <svg> chrome from the layout tree', () => {
-    const { tree, staticSvgs } = parseTemplateHtml(`
+  it('skips inline <svg> blocks without turning vector primitives into flex boxes', () => {
+    const tree = parseTemplateHtml(`
       <svg width="1200" height="630"><rect width="1200" height="630" fill="#000"/></svg>
       <div style="display:flex;width:1200px;height:630px;">
         <h1 style="font-size:48px;">Hello &amp; World</h1>
       </div>
     `)
 
-    expect(staticSvgs).toHaveLength(1)
-    expect(staticSvgs[0]).toContain('<svg')
     expect(tree.type).toBe('box')
+    expect(tree.children).toHaveLength(1)
     expect(MANIFEST_MAGIC).toBe(0x46474F42)
   })
 
   it('keeps flex-aligned text-bearing <div>s as boxes with an implicit child text node', () => {
-    const { tree } = parseTemplateHtml(`
+    const tree = parseTemplateHtml(`
       <div style="display:flex;align-items:center;justify-content:center;width:44px;height:44px;background:#c8431a;color:#fff;font-size:20px;font-family:jakarta;">r/</div>
     `)
     expect(tree.type).toBe('box')
@@ -382,7 +349,7 @@ describe('hTML template parsing', () => {
   })
 
   it('still promotes plain text-bearing <div>s without flex alignment directly to text nodes', () => {
-    const { tree } = parseTemplateHtml(`
+    const tree = parseTemplateHtml(`
       <div style="display:flex;width:200px;height:40px;color:#fff;">Plain</div>
     `)
     expect(tree.type).toBe('text')

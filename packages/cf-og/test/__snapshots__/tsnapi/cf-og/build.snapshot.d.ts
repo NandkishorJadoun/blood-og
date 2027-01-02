@@ -58,16 +58,13 @@ export declare function buildFontAtlas(_: {
   bandHeight?: number;
 }): Promise<{
   atlas: Uint8Array;
-  meta: Partial<CompiledTemplateMeta>;
+  meta: CfOgMeta;
 }>;
 export declare function loadGoogleFont({ family, weight, text, cacheDir }: LoadGoogleFontOptions): Promise<Buffer>;
 export declare function parseColorRgba(_: string | number | number[] | null | undefined): number;
 export declare function parseInlineStyle(_: string): StyleSpec;
 export declare function parseSfntMetrics(_: Buffer): SfntMetrics;
-export declare function parseTemplateHtml(_: string): {
-  tree: ElementNode;
-  staticSvgs: string[];
-};
+export declare function parseTemplateHtml(_: string): ElementNode;
 export declare function woffToSfnt(_: Uint8Array | ArrayBuffer): Buffer;
 // #endregion
 

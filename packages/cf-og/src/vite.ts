@@ -1,5 +1,5 @@
 import type { FontSlotSpec, SpriteInput } from './build.js'
-import type { CompiledTemplateMeta } from './index.js'
+import type { CfOgMeta } from './index.js'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -80,7 +80,7 @@ export interface PreparedCfOgAssets {
   atlasPath: string
   metaPath: string
   templatePath?: string
-  meta: Partial<CompiledTemplateMeta>
+  meta: CfOgMeta
   maxWidth: number
   maxHeight: number
   watchFiles: string[]
@@ -307,7 +307,7 @@ export async function prepareCfOgAssets(
     && fs.existsSync(metaPath)
     && (!templatePath || fs.existsSync(templatePath))
   ) {
-    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as Partial<CompiledTemplateMeta>
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as CfOgMeta
     return {
       hash: digest,
       cacheDir: outDir,
@@ -332,7 +332,7 @@ export async function prepareCfOgAssets(
     bandHeight,
   })
 
-  let meta: Partial<CompiledTemplateMeta> = atlasMeta
+  let meta: CfOgMeta = atlasMeta
   fs.mkdirSync(outDir, { recursive: true })
 
   if (resolvedBackground && templatePath) {

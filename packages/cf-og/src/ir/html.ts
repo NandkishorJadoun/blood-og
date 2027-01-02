@@ -131,11 +131,10 @@ export function promoteTextBoxes(node: ElementNode | string): ElementNode | stri
   return node
 }
 
-export function parseTemplateHtml(html: string): { tree: ElementNode, staticSvgs: string[] } {
+export function parseTemplateHtml(html: string): ElementNode {
   const src = String(html).replace(/<!--[\s\S]*?-->/g, '')
   const root: ElementNode = { type: 'root', props: {}, children: [] }
   const stack: ElementNode[] = [root]
-  const staticSvgs: string[] = []
 
   let i = 0
   while (i < src.length) {
@@ -153,12 +152,11 @@ export function parseTemplateHtml(html: string): { tree: ElementNode, staticSvgs
         stack[stack.length - 1]!.children.push(text.trim())
     }
 
-    // Raw <svg ...>...</svg> block captured verbatim for build-time static chrome rasterization
+    // Skip raw <svg ...>...</svg> blocks so vector primitives don't become empty flex boxes
     if (src.slice(lt, lt + 4).toLowerCase() === '<svg' && /[\s>]/.test(src[lt + 4] ?? '')) {
       const closeIdx = src.toLowerCase().indexOf('</svg>', lt)
       if (closeIdx < 0)
         throw new Error('Unclosed <svg> tag in templateHtml')
-      staticSvgs.push(src.slice(lt, closeIdx + 6))
       i = closeIdx + 6
       continue
     }
@@ -214,11 +212,7 @@ export function parseTemplateHtml(html: string): { tree: ElementNode, staticSvgs
   for (const ch of root.children) promoteTextBoxes(ch)
 
   const first = root.children[0]
-  return {
-    tree:
-      root.children.length === 1 && first && typeof first === 'object'
-        ? first
-        : { type: 'box', props: {}, children: root.children },
-    staticSvgs,
-  }
+  return root.children.length === 1 && first && typeof first === 'object'
+    ? first
+    : { type: 'box', props: {}, children: root.children }
 }

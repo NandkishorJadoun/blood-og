@@ -1,7 +1,7 @@
 declare module 'virtual:cf-og' {
   import type {
     ImageResponse as BaseImageResponse,
-    CompiledTemplateMeta,
+    CfOgMeta,
     HtmlImageResponseOptions,
     HtmlOgRenderer,
     OgInput,
@@ -9,7 +9,7 @@ declare module 'virtual:cf-og' {
 
   export const wasm: WebAssembly.Module
   export const atlas: Uint8Array
-  export const meta: Partial<CompiledTemplateMeta>
+  export const meta: CfOgMeta
   export const renderer: HtmlOgRenderer
 
   // Present when using `background` in `cfOg(...)`

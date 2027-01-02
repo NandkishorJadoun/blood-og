@@ -3,7 +3,7 @@
  */
 // #region Other
 export { AtlasFontInfo }
-export { CompiledTemplateMeta }
+export { CfOgMeta }
 export { CompileHtmlRuntimeOptions }
 export { CompileHtmlRuntimeResult }
 export { compileHtmlToRuntimeIR }

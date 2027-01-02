@@ -79,12 +79,8 @@ export interface ElementProps {
   slot?: string
   kind?: string
   font?: string
-  fontSlot?: string
   sprite?: string
-  items?: string[]
-  static?: boolean
   style?: StyleSpec
-  sizeSteps?: Array<number | string | Partial<FontSlotSpec>>
   maxLines?: number
   ellipsis?: boolean
   uppercase?: boolean
@@ -137,7 +133,7 @@ export interface RgbaImageInput {
 }
 
 export type SlotValue = string | string[] | RgbaImageInput | number | null | undefined
-export type SlotKind = 'text' | 'list' | 'image'
+export type SlotKind = 'text' | 'image'
 
 export interface RuntimeIRMeta {
   width?: number
@@ -153,10 +149,8 @@ export interface CompileTreeOptions {
   height: number
   bandHeight?: number
   debugColor?: string
-  fontNames?: string[]
-  fontSlotsSpec?: Record<string, FontSlotSpec>
   spriteIndexByName?: Map<string, number>
-  fontCatalog?: AtlasFontInfo[] | null
+  fontCatalog?: AtlasFontInfo[]
   solidBg?: boolean
   inlineValues?: Record<string, SlotValue> | null
   onWarning?: (message: string) => void
@@ -164,7 +158,6 @@ export interface CompileTreeOptions {
 
 export interface CompileTreeResult {
   manifest: Uint8Array
-  fontSlotList: AtlasFontInfo[]
   slotNames: string[]
   slotKinds: SlotKind[]
   nodeIndexByName: Record<string, number>

@@ -12,7 +12,7 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const wasmPath = path.resolve(__dirname, '../dist/cf_og.wasm')
-const outDir = path.resolve(__dirname, '../../../assets/out')
+const outDir = path.resolve(__dirname, '../../../assets/fixtures')
 
 const wasmModule = new WebAssembly.Module(fs.readFileSync(wasmPath))
 const atlas = fs.readFileSync(path.join(outDir, 'atlas.bin'))

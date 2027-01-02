@@ -5,7 +5,7 @@ import zlib from 'node:zlib'
 import { createHtmlRenderer, ImageResponse } from '../packages/cf-og/dist/index.js'
 
 const WASM_PATH = 'packages/cf-og/dist/cf_og.wasm'
-const OUT_DIR = 'assets/out'
+const OUT_DIR = 'assets/fixtures'
 const chunkTypeDecoder = new TextDecoder('ascii')
 
 interface PngIhdr {
