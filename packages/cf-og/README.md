@@ -103,13 +103,13 @@ The runtime compiler (`compileHtmlToRuntimeIR`) supports a focused, fast subset 
 - `gap`, `row-gap`, `column-gap`, `flex-grow`
 - `align-items` (`start`, `flex-start`, `center`, `end`, `flex-end`, `stretch`)
 - `justify-content` (`start`, `flex-start`, `center`, `end`, `flex-end`, `space-between`)
-- `position` (`relative`, `absolute`), `left`, `top`, `width`, `height`, `max-width`, `max-height` (units: `px`, `%`, `vw`, `vh`)
+- `position` (`relative`, `absolute`), `left`, `top`, `width`, `height`, `max-width`, `max-height` (units: `px`, `%`, `em`, `rem`, `vw`, `vh`)
 - `padding` and `margin` (1–4 value shorthands, `top`/`right`/`bottom`/`left`), `box-sizing` (`border-box` default, `content-box`)
 
 ### Visuals & Typography
 - `background-color`, `background` (root-level 2-stop `linear-gradient` with angle or `to <side/corner>`)
-- `color`, `opacity`, `border`, `border-width`, `border-color`, `border-radius`
-- Colors: `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `transparent`, `currentColor`, and all CSS Color Level 4 named keywords
+- `color`, `opacity`, `border` (including `border-top` / `border-right` / `border-bottom` / `border-left` with per-side width, color, and style; omitted colors default to `currentColor`, transparent borders collapse to `0px`), `border-width` (1–4 values), `border-color` (1–4 values), `border-style`, `border-radius`
+- Colors: `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()`, `hsla()`, `transparent`, `currentColor`, and all CSS Color Level 4 named keywords
 - `font-family` (including fallback lists like `"Inter", sans-serif`), `font-size` (snaps to nearest pre-baked slot with deduplicated warnings when unbaked), `font-weight`, `line-height` (uses pre-baked font slot `lineHeight`; configure via `cfOg({ fonts })`, warns once if overridden at runtime), `letter-spacing` (`px` / `em` / `rem` / `normal`; non-zero values override baked slot default)
 - `text-align` (`left`, `center`, `right`), `text-transform` (`none`, `uppercase`), `text-overflow: ellipsis`, `-webkit-line-clamp`
 
@@ -118,7 +118,6 @@ The runtime compiler (`compileHtmlToRuntimeIR`) supports a focused, fast subset 
 - No custom `data-*` attributes — use standard CSS (`-webkit-line-clamp`, `text-overflow: ellipsis`, `text-transform: uppercase`, flex-wrap `<div>` + `<span>` pills)
 
 ### Current Limitations
-- No directional borders (`border-top`/`bottom`/`left`/`right`) or `hsl()`/`hsla()` yet
 - `linear-gradient` is supported on the root element only when no `background` SVG is active
 - No runtime font decoding, remote image fetching, or RTL/complex shaping
 

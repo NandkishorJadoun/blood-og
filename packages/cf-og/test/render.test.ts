@@ -673,7 +673,7 @@ describe('imageResponse & Wasm renderer', () => {
       let patchedText = false
       let patchedImage = false
       for (let i = 0; i < nodeCount; i++) {
-        const no = nodesBase + i * 64
+        const no = nodesBase + i * 80
         const kind = manifest[no]
         if (kind === NODE_TEXT) {
           dv.setUint16(no + 14, badFontSlot, true)
@@ -904,6 +904,208 @@ describe('imageResponse & Wasm renderer', () => {
     const imgDecoded = decodeRgbPng(imgRes.png)
     expect(pxAt(imgDecoded, 1, 20)).toEqual([255, 0, 0])
     expect(pxAt(imgDecoded, 20, 20)).toEqual([0, 255, 0])
+
+    // Directional borders render per-side widths/colors, miter corners, and inset children asymmetrically
+    const dirRes = renderer.render(
+      '<div style="display:flex;width:120px;height:80px;background:#000000;border-top:8px solid #ff0000;border-right:6px solid #00ff00;border-bottom:10px solid #0000ff;border-left:12px solid #ffff00;"><div style="width:20px;height:20px;background:#ffffff;"></div></div>',
+      {
+        width: 120,
+        height: 80,
+      },
+    )
+    const dirImg = decodeRgbPng(dirRes.png)
+    // Pure side strips
+    expect(pxAt(dirImg, 60, 2)).toEqual([255, 0, 0]) // top
+    expect(pxAt(dirImg, 117, 40)).toEqual([0, 255, 0]) // right
+    expect(pxAt(dirImg, 60, 75)).toEqual([0, 0, 255]) // bottom
+    expect(pxAt(dirImg, 4, 40)).toEqual([255, 255, 0]) // left
+    // Top-left diagonal miter corner (bt=8, bl=12 -> line from (0,0) to (12,8))
+    expect(pxAt(dirImg, 10, 2)).toEqual([255, 0, 0]) // top side of miter
+    expect(pxAt(dirImg, 2, 6)).toEqual([255, 255, 0]) // left side of miter
+    // Child inset by borderLeft=12, borderTop=8
+    expect(pxAt(dirImg, 13, 9)).toEqual([255, 255, 255])
+    expect(pxAt(dirImg, 11, 9)).toEqual([255, 255, 0])
+    expect(pxAt(dirImg, 13, 7)).toEqual([255, 0, 0])
+
+    // Empty box with only border-bottom stays visible and marks dirty bands (borderTop == 0)
+    const ruleRes = renderer.render(
+      '<div style="display:flex;flex-direction:column;width:120px;height:60px;background:#000000;"><div style="width:120px;height:20px;border-bottom:4px solid #ff00ff;"></div></div>',
+      {
+        width: 120,
+        height: 60,
+      },
+    )
+    const ruleImg = decodeRgbPng(ruleRes.png)
+    expect(pxAt(ruleImg, 60, 18)).toEqual([255, 0, 255])
+    expect(pxAt(ruleImg, 60, 5)).toEqual([0, 0, 0])
+
+    // Translucent directional border does not double-blend at corners
+    const alphaRes = renderer.render(
+      '<div style="width:60px;height:60px;background:#000000;border-top:10px solid rgba(255,0,0,0.5);border-left:10px solid rgba(255,0,0,0.5);"></div>',
+      {
+        width: 60,
+        height: 60,
+      },
+    )
+    const alphaImg = decodeRgbPng(alphaRes.png)
+    expect(pxAt(alphaImg, 2, 2)).toEqual(pxAt(alphaImg, 30, 2))
+    expect(pxAt(alphaImg, 2, 2)).toEqual(pxAt(alphaImg, 2, 30))
+
+    // Rounded card with single-side accent bar (border-radius + border-left only)
+    const accentRes = renderer.render(
+      '<div style="width:120px;height:80px;background:#112233;border-radius:16px;border-left:8px solid #38bdf8;"></div>',
+      {
+        width: 120,
+        height: 80,
+      },
+    )
+    const accentImg = decodeRgbPng(accentRes.png)
+    expect(pxAt(accentImg, 3, 40)).toEqual([56, 189, 248]) // left accent strip
+    expect(pxAt(accentImg, 117, 40)).toEqual([17, 34, 51]) // no right border
+    expect(pxAt(accentImg, 60, 2)).toEqual([17, 34, 51]) // no top border
+    expect(pxAt(accentImg, 60, 77)).toEqual([17, 34, 51]) // no bottom border
+
+    // Rounded card with asymmetric multi-color borders (quarter-ellipse inner hole + miter split)
+    const roundDirRes = renderer.render(
+      '<div style="width:120px;height:80px;background:#112233;border-radius:20px;border-top:6px solid #ff0000;border-left:10px solid #00ff00;border-bottom:4px solid #0000ff;"></div>',
+      {
+        width: 120,
+        height: 80,
+      },
+    )
+    const roundDirImg = decodeRgbPng(roundDirRes.png)
+    expect(pxAt(roundDirImg, 60, 2)).toEqual([255, 0, 0]) // top border
+    expect(pxAt(roundDirImg, 3, 40)).toEqual([0, 255, 0]) // left border
+    expect(pxAt(roundDirImg, 60, 78)).toEqual([0, 0, 255]) // bottom border
+    expect(pxAt(roundDirImg, 117, 40)).toEqual([17, 34, 51]) // no right border
+    expect(pxAt(roundDirImg, 60, 40)).toEqual([17, 34, 51]) // interior fill
+    expect(pxAt(roundDirImg, 12, 4)).toEqual([255, 0, 0]) // TL corner top side of miter
+    expect(pxAt(roundDirImg, 4, 12)).toEqual([0, 255, 0]) // TL corner left side of miter
+
+    // NODE_IMAGE renders directional border over transparent sprite pixels
+    const dirImgRes = renderer.render(
+      '<div style="display:flex;width:100px;height:60px;background:#000000;"><img slot="pic" style="width:40px;height:40px;background:#00ff00;border-left:6px solid #ff0000;border-bottom:4px solid #0000ff;" /></div>',
+      {
+        width: 100,
+        height: 60,
+        values: {
+          pic: {
+            width: 1,
+            height: 1,
+            data: new Uint8Array([0, 0, 0, 0]),
+          },
+        },
+      },
+    )
+    const dirImgDecoded = decodeRgbPng(dirImgRes.png)
+    expect(pxAt(dirImgDecoded, 2, 20)).toEqual([255, 0, 0]) // left border
+    expect(pxAt(dirImgDecoded, 38, 20)).toEqual([0, 255, 0]) // no right border
+    expect(pxAt(dirImgDecoded, 20, 38)).toEqual([0, 0, 255]) // bottom border
+    expect(pxAt(dirImgDecoded, 20, 1)).toEqual([0, 255, 0]) // no top border
+
+    // Borders thicker than border-radius (including border-radius: 1px) keep all four strips intact
+    const thinRadiusRes = renderer.render(
+      '<div style="width:100px;height:60px;border-radius:1px;border:4px solid #ff0000;background:#0000ff;"></div>',
+      {
+        width: 100,
+        height: 60,
+      },
+    )
+    const thinRadiusImg = decodeRgbPng(thinRadiusRes.png)
+    expect(pxAt(thinRadiusImg, 50, 1)).toEqual([255, 0, 0])
+    expect(pxAt(thinRadiusImg, 50, 58)).toEqual([255, 0, 0])
+    expect(pxAt(thinRadiusImg, 1, 30)).toEqual([255, 0, 0])
+    expect(pxAt(thinRadiusImg, 98, 30)).toEqual([255, 0, 0])
+    expect(pxAt(thinRadiusImg, 50, 30)).toEqual([0, 0, 255])
+
+    const thickTopRes = renderer.render(
+      '<div style="width:100px;height:80px;border-radius:6px;border-top:20px solid #ff0000;background:#0000ff;"></div>',
+      {
+        width: 100,
+        height: 80,
+      },
+    )
+    const thickTopImg = decodeRgbPng(thickTopRes.png)
+    expect(pxAt(thickTopImg, 50, 12)).toEqual([255, 0, 0]) // inside y = 6..19 band
+    expect(pxAt(thickTopImg, 50, 30)).toEqual([0, 0, 255])
+
+    const thickLeftRes = renderer.render(
+      '<div style="width:100px;height:80px;border-radius:20px;border-left:25px solid #ff0000;border-top:4px solid #00ff00;background:#0000ff;"></div>',
+      {
+        width: 100,
+        height: 80,
+      },
+    )
+    const thickLeftImg = decodeRgbPng(thickLeftRes.png)
+    expect(pxAt(thickLeftImg, 22, 10)).toEqual([255, 0, 0]) // no blue notch in corner rows
+
+    // Inner AA seam between opaque rounded fill and opaque border must not leak contrasting background
+    const seamRes = renderer.render(
+      '<div style="width:120px;height:80px;background:#00ff00;"><div style="width:120px;height:80px;background:#ffffff;border-radius:24px;border:4px solid #000000;"></div></div>',
+      {
+        width: 120,
+        height: 80,
+      },
+    )
+    const seamImg = decodeRgbPng(seamRes.png)
+    // Check inner border ring pixels (around radius 20 inside the TL corner): R, G, B should stay neutral (no green leak)
+    for (let y = 4; y < 24; y++) {
+      for (let x = 4; x < 24; x++) {
+        const dx = 23 - x
+        const dy = 23 - y
+        const dist = Math.hypot(dx, dy)
+        if (dist > 17 && dist < 21.5) {
+          const [r, g, b] = pxAt(seamImg, x, y)
+          expect(g).toBe(r)
+          expect(b).toBe(r)
+        }
+      }
+    }
+
+    // NODE_IMAGE with translucent border insets both bg and opaque sprite (no green bleed under red border)
+    const imgBorderRes = renderer.render(
+      '<div style="display:flex;width:80px;height:60px;background:#000000;"><img slot="pic" style="width:40px;height:40px;background:#00ff00;border:10px solid rgba(255,0,0,0.5);" /></div>',
+      {
+        width: 80,
+        height: 60,
+        values: {
+          pic: {
+            width: 1,
+            height: 1,
+            data: new Uint8Array([0, 255, 0, 255]),
+          },
+        },
+      },
+    )
+    const imgBorderDecoded = decodeRgbPng(imgBorderRes.png)
+    expect(pxAt(imgBorderDecoded, 5, 20)).toEqual([128, 0, 0]) // red 50% over black, zero green leak
+    expect(pxAt(imgBorderDecoded, 20, 20)).toEqual([0, 255, 0]) // sprite inside inner box
+
+    // Margin-wrapped text-align: center/right stays aligned across the grown box width
+    const centerMarginRes = renderer.render(
+      '<div style="display:flex;width:240px;height:60px;background:#000000;"><p style="flex-grow:1;margin:0 8px;font-family:jakarta;font-size:25px;color:#ffffff;text-align:center;">Hi</p></div>',
+      {
+        width: 240,
+        height: 60,
+      },
+    )
+    const centerMarginImg = decodeRgbPng(centerMarginRes.png)
+    let minX = 240
+    let maxX = -1
+    for (let y = 0; y < 60; y++) {
+      for (let x = 0; x < 240; x++) {
+        const [r, g, b] = pxAt(centerMarginImg, x, y)
+        if ((r ?? 0) + (g ?? 0) + (b ?? 0) > 60) {
+          if (x < minX)
+            minX = x
+          if (x > maxX)
+            maxX = x
+        }
+      }
+    }
+    expect(minX).toBeLessThan(maxX)
+    // Midpoint of "Hi" ink should be near canvas center (120px)
+    expect(Math.abs((minX + maxX) / 2 - 120)).toBeLessThan(15)
 
     // text-transform: uppercase maps Latin-1 lowercase accents (é -> É)
     const upperLower = renderer.render(

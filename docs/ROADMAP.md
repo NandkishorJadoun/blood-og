@@ -6,9 +6,9 @@ Planned follow-ups to bring `cf-og` closer to [`workers-og`](https://github.com/
 
 - [x] `margin` support (TRBL + shorthands)
 - [x] Full CSS named colors
-- [ ] `hsl()` / `hsla()`
-- [ ] Directional borders (`border-top`, `border-bottom`, `border-left`, `border-right`)
-- [ ] Mixed inline text (`<div>Hello <span>world</span></div>`)
+- [x] `hsl()` / `hsla()`
+- [x] Directional borders (`border-top`, `border-bottom`, `border-left`, `border-right`)
+- [x] Mixed inline text (`<div>Hello <span>world</span></div>`) *(string runs in boxes become implicit `text` children; nested elements inside text tags flatten to plain text)*
 - [ ] Element-level `linear-gradient` (currently root-only when no `background` SVG is active)
 
 ## Dynamic HTML CPU Budget on Workers Free (10 ms)

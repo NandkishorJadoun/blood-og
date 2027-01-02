@@ -56,6 +56,23 @@ export interface StyleSpec {
   border?: string
   borderWidth?: number | string
   borderColor?: string
+  borderStyle?: string
+  borderTop?: string
+  borderRight?: string
+  borderBottom?: string
+  borderLeft?: string
+  borderTopWidth?: number | string
+  borderRightWidth?: number | string
+  borderBottomWidth?: number | string
+  borderLeftWidth?: number | string
+  borderTopColor?: string
+  borderRightColor?: string
+  borderBottomColor?: string
+  borderLeftColor?: string
+  borderTopStyle?: string
+  borderRightStyle?: string
+  borderBottomStyle?: string
+  borderLeftStyle?: string
   backgroundColor?: string
   background?: string
   color?: string
