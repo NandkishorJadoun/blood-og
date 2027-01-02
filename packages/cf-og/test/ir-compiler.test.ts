@@ -553,4 +553,36 @@ describe('hTML template parsing', () => {
     const o = 32 + ir.nodeIndexByName.grow! * 64
     expect(dv.getInt16(o + 24, true)).toBe(246)
   })
+
+  it('propagates parentW to unconstrained flex-wrap rows inside a column parent', () => {
+    const tree = parseTemplateHtml(`
+      <div style="display:flex;flex-direction:column;width:500px;padding:20px;">
+        <div id="wrap" style="display:flex;flex-wrap:wrap;gap:8px;">
+          <div style="width:200px;height:20px;"></div>
+          <div style="width:200px;height:20px;"></div>
+          <div style="width:200px;height:20px;"></div>
+        </div>
+      </div>
+    `)
+    const ir = compileTreeToIR({ tree, width: 600, height: 300 })
+    const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
+    const o = 32 + ir.nodeIndexByName.wrap! * 64
+    expect(dv.getInt16(o + 24, true)).toBe(460)
+  })
+
+  it('gives flexGrow integer division remainder to the last growing sibling synthetic maxWidth', () => {
+    const tree = parseTemplateHtml(`
+      <div style="display:flex;flex-direction:row;width:100px;height:40px;">
+        <div id="a" style="flex-grow:1;height:40px;"></div>
+        <div id="b" style="flex-grow:1;height:40px;"></div>
+        <div id="c" style="flex-grow:1;height:40px;"></div>
+      </div>
+    `)
+    const ir = compileTreeToIR({ tree, width: 100, height: 40 })
+    const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
+    const maxWOf = (id: string) => dv.getInt16(32 + ir.nodeIndexByName[id]! * 64 + 24, true)
+    expect(maxWOf('a')).toBe(33)
+    expect(maxWOf('b')).toBe(33)
+    expect(maxWOf('c')).toBe(34)
+  })
 })

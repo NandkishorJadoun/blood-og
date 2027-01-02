@@ -49,12 +49,15 @@ export interface VitePluginLike {
   configResolved?: (_: {
     root: string;
   }) => void;
-  buildStart?: () => Promise<void> | void;
+  buildStart?: (this: {
+    addWatchFile?: (_: string) => void;
+  }) => Promise<void> | void;
   resolveId?: (_: string) => string | null | undefined;
   load?: (this: {
     resolve?: (_: string) => Promise<{
       id: string;
     } | null>;
+    addWatchFile?: (_: string) => void;
   }, _: string) => Promise<string | null | undefined> | string | null | undefined;
   handleHotUpdate?: (_: ViteHotUpdateContext) => Promise<unknown[] | void> | unknown[] | void;
 }

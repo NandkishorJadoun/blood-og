@@ -150,6 +150,57 @@ fn measure_span_px(
     if pen_q8 <= 0 { 0 } else { (pen_q8 + 255) / 256 }
 }
 
+// Trim `[start, end)` so it plus the ellipsis glyph `…` fits within `max_w` px.
+// Returns `(eff_end, total_px, has_ellipsis)` where `total_px` includes `…` when present
+// (matching `blit_span_rgb`'s exact pen accumulation including trailing `ls_q8` before `…`).
+@overflow(wrap)
+fn fit_ellipsis_span(
+    atlas: [u8],
+    slot: u64,
+    data: [u8],
+    start: u64,
+    end: u64,
+    max_w: i64,
+    upper: bool,
+    extra_ls_q8: i64,
+) -> (u64, i64, bool) {
+    let ego = find_glyph_off(atlas, slot, ELLIPSIS_CP)
+    if ego == 0 {
+        let lw = measure_span_px(atlas, slot, data, start, end, upper, extra_ls_q8)
+        return (end, lw, false)
+    }
+    let base_ls_q8 = font_base_ls_q8(atlas, slot)
+    let ls_q8 = if extra_ls_q8 != 0 { extra_ls_q8 } else { base_ls_q8 }
+    let ell_q8 = rd_u16_le(atlas, ego + 12).to_i64() * 16
+    let max_q8 = if max_w > 0 { max_w * 256 } else { 1073741824 }
+
+    let (fit_end, fit_pen_q8) = loop (
+        pos: u64 = start,
+        pen_q8: i64 = 0,
+        best_end: u64 = start,
+        best_pen_q8: i64 = 0,
+    ) {
+        if pos >= end {
+            break (best_end, best_pen_q8)
+        }
+        let b = data[pos]
+        let (cp, next) = next_codepoint(data, pos, end, upper)
+        let adv_q4 = glyph_adv_q4(atlas, slot, cp)
+        let next_pen = pen_q8 + adv_q4 * 16 + ls_q8
+        if next_pen + ell_q8 > max_q8 {
+            break (best_end, best_pen_q8)
+        }
+        if b == 0x20u8 {
+            continue(next, next_pen, best_end, best_pen_q8)
+        } else {
+            continue(next, next_pen, next, next_pen)
+        }
+    }
+    let total_q8 = fit_pen_q8 + ell_q8
+    let total_px = if total_q8 <= 0 { 0 } else { (total_q8 + 255) / 256 }
+    (fit_end, total_px, true)
+}
+
 @overflow(wrap)
 fn blit_glyph_rgb(
     mut raw: [u8],

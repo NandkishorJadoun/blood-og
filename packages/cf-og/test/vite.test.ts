@@ -447,4 +447,47 @@ describe('cf-og/vite', () => {
       second: 1,
     })
   })
+
+  it('registers external font and background watch files via this.addWatchFile in buildStart and load', async () => {
+    const root = makeTmpDir()
+    const externalDir = makeTmpDir()
+    const cacheDir = path.join(root, 'cache')
+    const extFont = path.join(externalDir, 'mono.woff')
+    const extBg = path.join(externalDir, 'bg.svg')
+    fs.copyFileSync(monoFontPath, extFont)
+    fs.writeFileSync(
+      extBg,
+      '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#111"/></svg>',
+      'utf8',
+    )
+
+    const plugin = cfOg({
+      fonts: {
+        mono: path.relative(root, extFont),
+      },
+      background: path.relative(root, extBg),
+      maxWidth: 200,
+      maxHeight: 100,
+      codepoints: [0x20, 0x41],
+      cacheDir,
+    })
+    plugin.configResolved?.({ root })
+
+    const buildWatchFiles: string[] = []
+    await plugin.buildStart?.call({
+      addWatchFile: (id: string) => buildWatchFiles.push(id),
+    })
+    expect(buildWatchFiles).toContain(path.resolve(extFont))
+    expect(buildWatchFiles).toContain(path.resolve(extBg))
+
+    const loadWatchFiles: string[] = []
+    await plugin.load?.call(
+      {
+        addWatchFile: (id: string) => loadWatchFiles.push(id),
+      },
+      '\0virtual:cf-og',
+    )
+    expect(loadWatchFiles).toContain(path.resolve(extFont))
+    expect(loadWatchFiles).toContain(path.resolve(extBg))
+  })
 })

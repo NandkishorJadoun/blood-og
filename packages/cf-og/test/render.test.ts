@@ -442,4 +442,167 @@ describe('imageResponse & Wasm renderer', () => {
       warnSpy.mockRestore()
     }
   })
+
+  it('reserves ellipsis width so truncated left, center, and right aligned lines do not overflow padding', () => {
+    const htmlRenderer = createHtmlRenderer({
+      wasm: wasmModule,
+      atlas,
+      meta,
+      maxWidth: 400,
+      maxHeight: 200,
+    })
+
+    for (const align of ['left', 'center', 'right'] as const) {
+      const res = htmlRenderer.render(
+        `<div style="display:flex;flex-direction:column;width:240px;height:80px;background:#0f172a;">
+          <p style="width:240px;padding:0 24px;font-family:jakarta;font-size:25px;color:#f8fafc;text-align:${align};-webkit-line-clamp:1;text-overflow:ellipsis;">Superlongwordthatmusttruncate cleanly here</p>
+        </div>`,
+        { width: 240, height: 80 },
+      )
+      const { width, height, pixels } = decodeRgbPng(res.png)
+      let leftSpill = 0
+      let rightSpill = 0
+      let innerBright = 0
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const i = (y * width + x) * 3
+          const isBright = pixels[i]! > 180 && pixels[i + 1]! > 180 && pixels[i + 2]! > 180
+          if (!isBright)
+            continue
+          if (x < 24)
+            leftSpill++
+          else if (x >= width - 24)
+            rightSpill++
+          else
+            innerBright++
+        }
+      }
+      expect(innerBright).toBeGreaterThan(20)
+      expect(leftSpill).toBe(0)
+      expect(rightSpill).toBe(0)
+    }
+  })
+
+  it('applies justifyContent, alignItems, and flexGrow per line in flex-wrap rows', () => {
+    const htmlRenderer = createHtmlRenderer({
+      wasm: wasmModule,
+      atlas,
+      meta,
+      maxWidth: 400,
+      maxHeight: 200,
+    })
+
+    // 200px container: line 1 has [60x20 red, 60x60 green] (used=120, free=80, lineH=60)
+    // justify-content:flex-end pushes line 1 to x=[80..200]; align-items:center centers red at y=[20..40].
+    // line 2 has [120x20 blue] pushed to x=[80..200], y=[60..80].
+    const alignRes = htmlRenderer.render(
+      `<div style="display:flex;flex-direction:row;flex-wrap:wrap;justify-content:flex-end;align-items:center;width:200px;height:100px;background:#000000;">
+        <div style="width:60px;height:20px;background:#ff0000;"></div>
+        <div style="width:60px;height:60px;background:#00ff00;"></div>
+        <div style="width:120px;height:20px;background:#0000ff;"></div>
+      </div>`,
+      { width: 200, height: 100 },
+    )
+    const aligned = decodeRgbPng(alignRes.png)
+    const px = (img: typeof aligned, x: number, y: number) => {
+      const i = (y * img.width + x) * 3
+      return [img.pixels[i]!, img.pixels[i + 1]!, img.pixels[i + 2]!]
+    }
+    expect(px(aligned, 10, 30)).toEqual([0, 0, 0]) // left gap from flex-end
+    expect(px(aligned, 100, 10)).toEqual([0, 0, 0]) // top gap from center
+    expect(px(aligned, 100, 30)).toEqual([255, 0, 0]) // red centered vertically
+    expect(px(aligned, 160, 10)).toEqual([0, 255, 0]) // green full line height
+    expect(px(aligned, 10, 70)).toEqual([0, 0, 0]) // line 2 left gap from flex-end
+    expect(px(aligned, 150, 70)).toEqual([0, 0, 255]) // blue on line 2 right side
+
+    // Per-line flexGrow: line 1 has [60 red (grow 1), 60 green (grow 1)] -> each expands to 100px.
+    // line 2 has [120 blue (grow 1)] -> expands to full 200px.
+    const growRes = htmlRenderer.render(
+      `<div style="display:flex;flex-direction:row;flex-wrap:wrap;width:200px;height:80px;background:#000000;">
+        <div style="width:60px;flex-grow:1;height:20px;background:#ff0000;"></div>
+        <div style="width:60px;flex-grow:1;height:20px;background:#00ff00;"></div>
+        <div style="width:120px;flex-grow:1;height:20px;background:#0000ff;"></div>
+      </div>`,
+      { width: 200, height: 80 },
+    )
+    const grown = decodeRgbPng(growRes.png)
+    expect(px(grown, 95, 10)).toEqual([255, 0, 0])
+    expect(px(grown, 195, 10)).toEqual([0, 255, 0])
+    expect(px(grown, 195, 30)).toEqual([0, 0, 255])
+  })
+
+  it('distributes flexGrow remainder, clamps maxWidth/maxHeight on grow and stretch, and re-measures margin-wrapped text', () => {
+    const htmlRenderer = createHtmlRenderer({
+      wasm: wasmModule,
+      atlas,
+      meta,
+      maxWidth: 400,
+      maxHeight: 200,
+    })
+
+    // 1. Remainder distribution: 100px split across 3 flex-grow:1 boxes -> 33, 33, 34 (x=99 is blue).
+    const remRes = htmlRenderer.render(
+      `<div style="display:flex;flex-direction:row;width:100px;height:20px;background:#000000;">
+        <div style="flex-grow:1;height:20px;background:#ff0000;"></div>
+        <div style="flex-grow:1;height:20px;background:#00ff00;"></div>
+        <div style="flex-grow:1;height:20px;background:#0000ff;"></div>
+      </div>`,
+      { width: 100, height: 20 },
+    )
+    const remImg = decodeRgbPng(remRes.png)
+    const px = (img: typeof remImg, x: number, y: number) => {
+      const i = (y * img.width + x) * 3
+      return [img.pixels[i]!, img.pixels[i + 1]!, img.pixels[i + 2]!]
+    }
+    expect(px(remImg, 32, 10)).toEqual([255, 0, 0])
+    expect(px(remImg, 33, 10)).toEqual([0, 255, 0])
+    expect(px(remImg, 65, 10)).toEqual([0, 255, 0])
+    expect(px(remImg, 66, 10)).toEqual([0, 0, 255])
+    expect(px(remImg, 99, 10)).toEqual([0, 0, 255])
+
+    // 2. flexGrow maxWidth clamp + redistribution: 120px row, box 0 capped at 40px, box 1 takes remaining 80px.
+    const capRes = htmlRenderer.render(
+      `<div style="display:flex;flex-direction:row;width:120px;height:20px;background:#000000;">
+        <div style="flex-grow:1;max-width:40px;height:20px;background:#ff0000;"></div>
+        <div style="flex-grow:1;height:20px;background:#00ff00;"></div>
+      </div>`,
+      { width: 120, height: 20 },
+    )
+    const capImg = decodeRgbPng(capRes.png)
+    expect(px(capImg, 39, 10)).toEqual([255, 0, 0])
+    expect(px(capImg, 40, 10)).toEqual([0, 255, 0])
+    expect(px(capImg, 119, 10)).toEqual([0, 255, 0])
+
+    // 3. alignItems:stretch maxHeight clamp in row: red child capped at 30px inside an 80px row.
+    const stretchRes = htmlRenderer.render(
+      `<div style="display:flex;flex-direction:row;align-items:stretch;width:100px;height:80px;background:#000000;">
+        <div style="width:40px;max-height:30px;background:#ff0000;"></div>
+        <div style="width:40px;background:#00ff00;"></div>
+      </div>`,
+      { width: 100, height: 80 },
+    )
+    const stretchImg = decodeRgbPng(stretchRes.png)
+    expect(px(stretchImg, 10, 25)).toEqual([255, 0, 0])
+    expect(px(stretchImg, 10, 35)).toEqual([0, 0, 0])
+    expect(px(stretchImg, 50, 75)).toEqual([0, 255, 0])
+
+    // 4. Margin-wrapped text inside a flex-grow row child re-measures to full widened width (stays on 1 line).
+    const wrapRes = htmlRenderer.render(
+      `<div style="display:flex;flex-direction:row;width:360px;height:140px;background:#000000;">
+        <div style="width:40px;height:20px;background:#00ff00;"></div>
+        <p style="flex-grow:1;margin:0 4px;font-family:jakarta;font-size:25px;color:#f8fafc;">Hello world wide line</p>
+      </div>`,
+      { width: 360, height: 140 },
+    )
+    const wrapImg = decodeRgbPng(wrapRes.png)
+    let rightHalfBright = 0
+    for (let y = 0; y < 40; y++) {
+      for (let x = 200; x < 350; x++) {
+        const i = (y * wrapImg.width + x) * 3
+        if (wrapImg.pixels[i]! > 200 && wrapImg.pixels[i + 1]! > 200 && wrapImg.pixels[i + 2]! > 200)
+          rightHalfBright++
+      }
+    }
+    expect(rightHalfBright).toBeGreaterThan(20)
+  })
 })

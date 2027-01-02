@@ -388,10 +388,10 @@ export function compileTreeToIR({
     const maxH = rawMaxH > 0
       ? rawMaxH + extraH
       : 0
-    // Match CSS wrapping behavior: unconstrained text inside a parent with
-    // known inner width wraps to parentW instead of overflowing.
+    // Match CSS wrapping behavior: unconstrained text or flex-wrap rows inside
+    // a column parent with known inner width wrap to parentW instead of overflowing.
     if (
-      kind === NODE_TEXT
+      (kind === NODE_TEXT || (kind === NODE_BOX && isRow && (flags & FLAG_FLEX_WRAP) !== 0))
       && nodeW === 0
       && maxW === 0
       && item.parentW > 0
@@ -472,10 +472,13 @@ export function compileTreeToIR({
         // In a non-wrapping row, give flexGrow children the remaining width
         // after subtracting explicit-width siblings & gaps so they never push siblings off-screen.
         let growKidW = 0
+        let growKidRem = 0
+        let lastGrowIdx = -1
         if (isRow && !(flags & FLAG_FLEX_WRAP)) {
           let fixedSum = 0
           let growSum = 0
           let flowCount = 0
+          const growCandidates: Array<{ idx: number, kg: number, maxW: number }> = []
           for (let i = 0; i < rawElemKids.length; i++) {
             const kid = rawElemKids[i]!
             const ks = kid.props?.style ?? {}
@@ -491,15 +494,34 @@ export function compileTreeToIR({
                 refSize: innerW,
               }),
             )
+            const rawKMaxW = Math.round(
+              parsePx(ks.maxWidth ?? kid.props?.maxWidth, 0, {
+                canvasW: width,
+                canvasH: height,
+                refSize: innerW,
+              }),
+            )
             const kidIsContentBox = String(ks.boxSizing ?? 'border-box').trim().toLowerCase() === 'content-box'
-            let kw = rawKw
-            if (kw > 0 && kidIsContentBox) {
+            let extraKW = 0
+            if (kidIsContentBox) {
               const kp = parsePadding(ks, { canvasW: width, canvasH: height, refSize: innerW })
               const kb = parseBorder(ks, fgColor)
-              kw += kp.left + kp.right + kb.width * 2
+              extraKW = kp.left + kp.right + kb.width * 2
             }
+            const kw = rawKw > 0
+              ? rawKw + extraKW
+              : 0
+            const kMaxW = rawKMaxW > 0
+              ? rawKMaxW + extraKW
+              : 0
             if (kg > 0) {
               growSum += kg
+              lastGrowIdx = i
+              growCandidates.push({
+                idx: i,
+                kg,
+                maxW: kMaxW,
+              })
             }
             else if (kw > 0) {
               fixedSum += kw + m.left + m.right
@@ -512,14 +534,44 @@ export function compileTreeToIR({
             ? gapMain * (flowCount - 1)
             : 0
           if (growSum > 0) {
-            growKidW = Math.max(0, Math.floor((innerW - fixedSum - gaps) / growSum))
+            // Water-fill explicit maxWidth caps so synthetic maxWidth on unconstrained
+            // growing siblings never clips space redistributed from capped siblings.
+            let free = Math.max(0, innerW - fixedSum - gaps)
+            const locked = new Set<number>()
+            while (growSum > 0) {
+              const share = Math.floor(free / growSum)
+              let lockedAny = false
+              for (const cand of growCandidates) {
+                if (locked.has(cand.idx) || cand.maxW <= 0)
+                  continue
+                if (share * cand.kg > cand.maxW) {
+                  locked.add(cand.idx)
+                  free = Math.max(0, free - cand.maxW)
+                  growSum -= cand.kg
+                  lockedAny = true
+                }
+              }
+              if (!lockedAny)
+                break
+            }
+            const unlocked = growCandidates.filter(c => !locked.has(c.idx))
+            lastGrowIdx = unlocked.length > 0
+              ? unlocked[unlocked.length - 1]!.idx
+              : -1
+            if (growSum > 0) {
+              growKidW = Math.floor(free / growSum)
+              growKidRem = Math.max(0, free - growKidW * growSum)
+            }
           }
         }
-        for (const kid of elemKids) {
+        for (let i = 0; i < elemKids.length; i++) {
+          const kid = elemKids[i]!
           const ks = kid.props?.style ?? {}
           const kg = Number(ks.flexGrow ?? 0)
           const kidParentW = growKidW > 0 && kg > 0
-            ? growKidW * kg
+            ? growKidW * kg + (i === lastGrowIdx
+              ? growKidRem
+              : 0)
             : Math.max(0, innerW)
           if (growKidW > 0 && kg > 0 && !ks.maxWidth && !ks.width) {
             kid.props = {

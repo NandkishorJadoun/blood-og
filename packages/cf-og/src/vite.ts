@@ -103,10 +103,13 @@ export interface ViteHotUpdateContext {
 export interface VitePluginLike {
   name: string
   configResolved?: (config: { root: string }) => void
-  buildStart?: () => Promise<void> | void
+  buildStart?: (this: { addWatchFile?: (id: string) => void }) => Promise<void> | void
   resolveId?: (id: string) => string | null | undefined
   load?: (
-    this: { resolve?: (source: string) => Promise<{ id: string } | null> },
+    this: {
+      resolve?: (source: string) => Promise<{ id: string } | null>
+      addWatchFile?: (id: string) => void
+    },
     id: string,
   ) => Promise<string | null | undefined> | string | null | undefined
   handleHotUpdate?: (ctx: ViteHotUpdateContext) => Promise<unknown[] | void> | unknown[] | void
@@ -464,13 +467,25 @@ export function cfOg(options: CfOgPluginOptions = {}): VitePluginLike {
     return run
   }
 
+  const registerWatchFiles = (
+    ctx: { addWatchFile?: (id: string) => void } | undefined,
+    files: string[],
+  ): void => {
+    if (typeof ctx?.addWatchFile !== 'function')
+      return
+    for (const file of files) {
+      ctx.addWatchFile(file)
+    }
+  }
+
   return {
     name: 'cf-og',
     configResolved(config) {
       rootDir = config.root
     },
     async buildStart() {
-      await ensureAssets()
+      const prepared = await ensureAssets()
+      registerWatchFiles(this, prepared.watchFiles)
     },
     resolveId(id) {
       if (id === virtualId)
@@ -481,6 +496,7 @@ export function cfOg(options: CfOgPluginOptions = {}): VitePluginLike {
       if (id !== resolvedVirtualId)
         return null
       const prepared = await ensureAssets()
+      registerWatchFiles(this, prepared.watchFiles)
       let effectiveWasmModule = wasmModule
       if (!effectiveWasmModule.endsWith('.wasm') && typeof this?.resolve === 'function') {
         const resolved = await this.resolve(wasmModule)
