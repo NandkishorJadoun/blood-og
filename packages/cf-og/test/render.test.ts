@@ -6,7 +6,7 @@ import { createHtmlRenderer, ImageResponse } from '../dist/index.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const wasmPath = path.resolve(__dirname, '../dist/cf_og.wasm')
-const outDir = path.resolve(__dirname, '../../../assets/out')
+const outDir = path.resolve(__dirname, '../../../assets/fixtures')
 
 const PNG_SIG = [
   0x89,

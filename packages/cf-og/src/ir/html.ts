@@ -14,7 +14,6 @@ function decodeHtmlEntities(str: string): string {
 
 const VOID_TAGS = new Set([
   'img',
-  'slot',
   'br',
   'hr',
   'input',
@@ -49,14 +48,12 @@ function applyDataProp(props: ElementProps, k: string, v: unknown): void {
   }
 }
 
-export function mapTagToNodeType(tag: string, props: ElementProps): string {
+export function mapTagToNodeType(tag: string): string {
   return tag === 'img' || tag === 'image'
     ? 'image'
-    : tag === 'slot'
-      ? props.kind ?? 'text'
-      : tag === 'span' || tag === 'p' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'text'
-        ? 'text'
-        : 'box'
+    : tag === 'span' || tag === 'p' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'text'
+      ? 'text'
+      : 'box'
 }
 
 const TEXT_STYLE_KEYS: (keyof StyleSpec)[] = [
@@ -68,7 +65,6 @@ const TEXT_STYLE_KEYS: (keyof StyleSpec)[] = [
   'letterSpacing',
   'textTransform',
   'textAlign',
-  'whiteSpace',
   'textOverflow',
   'WebkitLineClamp',
 ]
@@ -114,8 +110,6 @@ export function promoteTextBoxes(node: ElementNode | string): ElementNode | stri
         childProps.maxLines = node.props.maxLines
       if (node.props.uppercase !== undefined)
         childProps.uppercase = node.props.uppercase
-      if (node.props.font !== undefined)
-        childProps.font = node.props.font
       node.children = [
         {
           type: 'text',
@@ -131,11 +125,10 @@ export function promoteTextBoxes(node: ElementNode | string): ElementNode | stri
   return node
 }
 
-export function parseTemplateHtml(html: string): { tree: ElementNode, staticSvgs: string[] } {
+export function parseTemplateHtml(html: string): ElementNode {
   const src = String(html).replace(/<!--[\s\S]*?-->/g, '')
   const root: ElementNode = { type: 'root', props: {}, children: [] }
   const stack: ElementNode[] = [root]
-  const staticSvgs: string[] = []
 
   let i = 0
   while (i < src.length) {
@@ -153,12 +146,11 @@ export function parseTemplateHtml(html: string): { tree: ElementNode, staticSvgs
         stack[stack.length - 1]!.children.push(text.trim())
     }
 
-    // Raw <svg ...>...</svg> block captured verbatim for build-time static chrome rasterization
+    // Skip raw <svg ...>...</svg> blocks so vector primitives don't become empty flex boxes
     if (src.slice(lt, lt + 4).toLowerCase() === '<svg' && /[\s>]/.test(src[lt + 4] ?? '')) {
       const closeIdx = src.toLowerCase().indexOf('</svg>', lt)
       if (closeIdx < 0)
         throw new Error('Unclosed <svg> tag in templateHtml')
-      staticSvgs.push(src.slice(lt, closeIdx + 6))
       i = closeIdx + 6
       continue
     }
@@ -201,7 +193,7 @@ export function parseTemplateHtml(html: string): { tree: ElementNode, staticSvgs
       applyDataProp(props, k, v)
     }
 
-    const nodeType = mapTagToNodeType(tag, props)
+    const nodeType = mapTagToNodeType(tag)
 
     const node: ElementNode = { type: nodeType, props, children: [] }
     stack[stack.length - 1]!.children.push(node)
@@ -214,11 +206,7 @@ export function parseTemplateHtml(html: string): { tree: ElementNode, staticSvgs
   for (const ch of root.children) promoteTextBoxes(ch)
 
   const first = root.children[0]
-  return {
-    tree:
-      root.children.length === 1 && first && typeof first === 'object'
-        ? first
-        : { type: 'box', props: {}, children: root.children },
-    staticSvgs,
-  }
+  return root.children.length === 1 && first && typeof first === 'object'
+    ? first
+    : { type: 'box', props: {}, children: root.children }
 }

@@ -30,7 +30,7 @@ export interface PreparedCfOgAssets {
   atlasPath: string;
   metaPath: string;
   templatePath?: string;
-  meta: Partial<CompiledTemplateMeta>;
+  meta: CfOgMeta;
   maxWidth: number;
   maxHeight: number;
   watchFiles: string[];

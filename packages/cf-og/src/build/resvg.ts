@@ -33,7 +33,7 @@ export async function ensureResvg(): Promise<ResvgModule['Resvg']> {
   }
   catch (err) {
     throw new Error(
-      `cf-og/build requires "@resvg/resvg-wasm" to rasterize static chrome, glyphs, and SVG sprites. Install it with: pnpm add -D @resvg/resvg-wasm`,
+      `cf-og/build requires "@resvg/resvg-wasm" to rasterize backgrounds, glyphs, and SVG sprites. Install it with: pnpm add -D @resvg/resvg-wasm`,
       { cause: err },
     )
   }

@@ -3,7 +3,7 @@
  */
 // #region Other
 export { AtlasFontInfo }
-export { CompiledTemplateMeta }
+export { CfOgMeta }
 export { CompileHtmlRuntimeOptions }
 export { CompileHtmlRuntimeResult }
 export { compileHtmlToRuntimeIR }
@@ -20,6 +20,5 @@ export { OgVNodeChild }
 export { OgVNodeType }
 export { RgbaImageInput }
 export { RuntimeIRMeta }
-export { SlotKind }
 export { SlotValue }
 // #endregion

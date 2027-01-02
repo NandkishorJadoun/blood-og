@@ -1,4 +1,4 @@
-import type { AtlasFontInfo, CompileHtmlRuntimeOptions, CompileHtmlRuntimeResult, OgInput, OgVNode, OgVNodeChild, OgVNodeType, RgbaImageInput, RuntimeIRMeta, SlotKind, SlotValue } from './ir-compiler.js'
+import type { AtlasFontInfo, CompileHtmlRuntimeOptions, CompileHtmlRuntimeResult, OgInput, OgVNode, OgVNodeChild, OgVNodeType, RgbaImageInput, RuntimeIRMeta, SlotValue } from './ir-compiler.js'
 // cf-og v2 runtime (Cloudflare Workers, Node, Bun compatible — zero Node built-ins)
 import {
   compileHtmlToRuntimeIR,
@@ -16,26 +16,21 @@ export type {
   OgVNodeType,
   RgbaImageInput,
   RuntimeIRMeta,
-  SlotKind,
   SlotValue,
 }
 
-export interface CompiledTemplateMeta {
+export interface CfOgMeta {
   version: number
   colorMode: 'rgb'
-  width: number
-  height: number
   bandHeight: number
-  bandCount: number
-  filterMode: 'none' | 'sub'
-  nodeCount: number
-  slots: string[]
-  slotKinds: SlotKind[]
-  nodes: Record<string, number>
-  sprites: Record<string, number>
   fontSlots: number
-  fonts?: AtlasFontInfo[]
-  templateDeflateBytes: number
+  fonts: AtlasFontInfo[]
+  sprites: Record<string, number>
+  width?: number
+  height?: number
+  bandCount?: number
+  filterMode?: 'none' | 'sub'
+  templateDeflateBytes?: number
 }
 
 export interface HtmlRenderResult {
@@ -53,10 +48,7 @@ export interface HtmlRendererConfig {
   wasm: WebAssembly.Module
   atlas: Uint8Array | ArrayBuffer
   template?: Uint8Array | ArrayBuffer | null
-  meta: Partial<CompiledTemplateMeta> & {
-    fonts?: AtlasFontInfo[]
-    sprites?: Record<string, number>
-  }
+  meta: Partial<CfOgMeta>
   maxWidth?: number
   maxHeight?: number
   bandHeight?: number

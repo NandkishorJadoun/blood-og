@@ -145,7 +145,7 @@ function normalizeVNodeList(vnode: OgVNode): Array<ElementNode | string> {
 
   const children: Array<ElementNode | string> = []
   normalizeVNodeChildren(rawChildren, children)
-  const nodeType = mapTagToNodeType(tag, props)
+  const nodeType = mapTagToNodeType(tag)
   return [
     { type: nodeType, props, children },
   ]

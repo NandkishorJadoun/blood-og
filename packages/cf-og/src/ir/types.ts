@@ -43,7 +43,6 @@ export interface StyleSpec {
   alignItems?: 'start' | 'flex-start' | 'center' | 'end' | 'flex-end' | 'stretch'
   justifyContent?: 'start' | 'flex-start' | 'center' | 'end' | 'flex-end' | 'space-between'
   flexGrow?: number
-  flexShrink?: number
   position?: 'relative' | 'absolute'
   x?: number | string
   y?: number | string
@@ -77,20 +76,12 @@ export interface ElementProps {
   name?: string
   id?: string
   slot?: string
-  kind?: string
-  font?: string
-  fontSlot?: string
   sprite?: string
-  items?: string[]
-  static?: boolean
   style?: StyleSpec
-  sizeSteps?: Array<number | string | Partial<FontSlotSpec>>
   maxLines?: number
   ellipsis?: boolean
   uppercase?: boolean
   hideIfEmpty?: boolean
-  baselineOffset?: number
-  letterSpacingPx?: number
   x?: number
   y?: number
   width?: number
@@ -136,8 +127,7 @@ export interface RgbaImageInput {
   data: Uint8Array | ArrayBuffer
 }
 
-export type SlotValue = string | string[] | RgbaImageInput | number | null | undefined
-export type SlotKind = 'text' | 'list' | 'image'
+export type SlotValue = string | RgbaImageInput | number | null | undefined
 
 export interface RuntimeIRMeta {
   width?: number
@@ -153,10 +143,8 @@ export interface CompileTreeOptions {
   height: number
   bandHeight?: number
   debugColor?: string
-  fontNames?: string[]
-  fontSlotsSpec?: Record<string, FontSlotSpec>
   spriteIndexByName?: Map<string, number>
-  fontCatalog?: AtlasFontInfo[] | null
+  fontCatalog?: AtlasFontInfo[]
   solidBg?: boolean
   inlineValues?: Record<string, SlotValue> | null
   onWarning?: (message: string) => void
@@ -164,9 +152,7 @@ export interface CompileTreeOptions {
 
 export interface CompileTreeResult {
   manifest: Uint8Array
-  fontSlotList: AtlasFontInfo[]
   slotNames: string[]
-  slotKinds: SlotKind[]
   nodeIndexByName: Record<string, number>
   nodeCount: number
   warnings: string[]

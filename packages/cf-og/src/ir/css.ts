@@ -416,47 +416,6 @@ export function parseMargin(style: StyleSpec = {}, ctx: PxContext | null = null)
   )
 }
 
-export function parseLineHeight(val: unknown, fontSize: number, fallbackRatio = 1.25): number {
-  const fallback = Math.round(fontSize * fallbackRatio)
-  if (val == null)
-    return fallback
-  if (typeof val === 'number') {
-    if (!Number.isFinite(val) || val < 0)
-      return fallback
-    return val <= 3
-      ? Math.round(fontSize * val)
-      : Math.round(val)
-  }
-  const s = String(val).trim().toLowerCase()
-  if (!s || s === 'normal' || s === 'inherit' || s === 'initial' || s === 'unset')
-    return fallback
-  if (s.endsWith('%')) {
-    const n = Number.parseFloat(s.slice(0, -1))
-    return Number.isFinite(n) && n >= 0
-      ? Math.round(fontSize * (n / 100))
-      : fallback
-  }
-  if (s.endsWith('em') || s.endsWith('rem')) {
-    const n = Number.parseFloat(s)
-    return Number.isFinite(n) && n >= 0
-      ? Math.round(fontSize * n)
-      : fallback
-  }
-  if (s.endsWith('px')) {
-    const n = Number.parseFloat(s.slice(0, -2))
-    return Number.isFinite(n) && n >= 0
-      ? Math.round(n)
-      : fallback
-  }
-  if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(s)) {
-    const n = Number.parseFloat(s)
-    return Number.isFinite(n) && n >= 0
-      ? Math.round(fontSize * n)
-      : fallback
-  }
-  return fallback
-}
-
 const BORDER_STYLES = new Set([
   'none',
   'hidden',

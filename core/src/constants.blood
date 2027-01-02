@@ -23,7 +23,6 @@ const SPRITE_ENTRY_SIZE: u64 = 16
 const MANIFEST_HDR_SIZE: u64 = 32
 const NODE_STRIDE: u64 = 64
 const PAYLOAD_HDR_SIZE: u64 = 12
-const OVERRIDE_STRIDE: u64 = 8
 
 // IR node kinds
 const NODE_BOX: u8 = 0u8
@@ -41,7 +40,6 @@ const FLAG_HAS_BG: u8 = 64u8
 const FLAG_STATIC_TEXT: u8 = 128u8
 
 // IR extra_flags (u16 at byte 62)
-const XFLAG_WIDTH_STEP: u32 = 1u32
 const XFLAG_ELLIPSIS: u32 = 4u32
 
 // Payload flags & slot kinds
@@ -53,20 +51,11 @@ const MFLAG_ROOT_GRAD: u32 = 2u32
 const PSLOT_RGBA: u8 = 2u8
 const PSLOT_SPRITE: u8 = 3u8
 
-// Override property ids
-const OVR_VISIBLE: u8 = 0u8
-const OVR_FG_RGBA: u8 = 1u8
-const OVR_BG_RGBA: u8 = 2u8
-const OVR_BORDER_RGBA: u8 = 3u8
-const OVR_OPACITY: u8 = 4u8
-const OVR_SPRITE: u8 = 5u8
-
 // Atlas glyph flags
 const GFLAG_ALPHA8: u8 = 1u8
 
 // Sentinels
 const NONE_U16: u64 = 0xFFFF
-const NONE_U8: u8 = 0xFFu8
 const ELLIPSIS_CP: u32 = 0x2026u32
 
 // Scratch layout strides (in u32 elements)

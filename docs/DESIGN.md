@@ -53,16 +53,15 @@ Dynamic per-request HTML/CSS rendering (`new ImageResponse(html, options)`) is t
    - Generated per request by `compileHtmlToRuntimeIR` directly into Wasm linear memory (no static `manifest.bin` required).
    - Header (32 B): `magic`, `version`, `color_mode`, `width`, `height`, `node_count`, `slot_count`, `root_count`, `band_height`, `debug_color_rgba`, `nodes_off`, `flags`.
    - Flat BFS-ordered node array (`64` B/node): guarantees `parent_index < child_index` and contiguous direct children `[first_child .. first_child + child_count)`. Supports `BOX` (`0`), `TEXT` (`1`), `IMAGE` (`3`).
-   - Layout properties: `flexDirection` (`row`/`column`), `flexWrap`, `gap_main`/`gap_cross`, `padding` (TRBL), `alignItems` (`start`/`center`/`end`/`stretch`), `justifyContent` (`start`/`center`/`end`/`space-between`), `flexGrow`, `flexShrink`, `position: absolute`, `width`/`height`/`maxWidth`/`maxHeight`, `borderWidth`, `borderRadius`, `fg_rgba`/`bg_rgba`/`border_rgba`, `opacity`, `maxLines`, explicit `\n`, ellipsis truncation (`…`), width-measured font-size stepping (`alt_font_1`/`alt_font_2`), `uppercase`, and `hideIfEmpty`.
+   - Layout properties: `flexDirection` (`row`/`column`), `flexWrap`, `gap_main`/`gap_cross`, `padding` (TRBL), `alignItems` (`start`/`center`/`end`/`stretch`), `justifyContent` (`start`/`center`/`end`/`space-between`), `flexGrow`, `position: absolute`, `width`/`height`/`maxWidth`/`maxHeight`, `borderWidth`, `borderRadius`, `fg_rgba`/`bg_rgba`/`border_rgba`, `opacity`, `maxLines`, explicit `\n`, ellipsis truncation (`…`), `uppercase`, and `hideIfEmpty`.
    - Static UTF-8 string table appended immediately after nodes.
 
 ## Request Payload (`BOGP`)
 
 Passed to exported `og_render(raw, template, atlas, manifest, payload, out, crc_table, hash, scratch, band_buf) -> u32` (returns `0` on invalid input, `0xFFFFFFFF` if `out` overflows):
 
-- Header (12 B): `magic = "BOGP"`, `flags` (bit 0 = `debug`), `reserved`, `slot_count: u16`, `override_count: u16`, `reserved`.
-- Slots (`slot_count` entries): `kind: u8` (`0` = text, `2` = inline RGBA image `w:u16, h:u16, pixels`, `3` = atlas sprite index `u16`), `len: u32 LE`, `data`.
-- Per-node style overrides (`override_count` × 8 B): `node_idx: u16`, `prop: u8` (`visible`, `fg_rgba`, `bg_rgba`, `border_rgba`, `opacity`, `sprite`), `val: 4 B`.
+- Header (12 B): `magic = "BOGP"`, `flags` (bit 0 = `debug`), `reserved`, `slot_count: u16`, `reserved: u16`, `reserved: u16`.
+- Slots (`slot_count` entries): `kind: u8` (`0` = empty, `2` = inline RGBA image `w:u16, h:u16, pixels`, `3` = atlas sprite index `u16`), `len: u32 LE`, `data`.
 
 ## Dirty-Band PNG Encoding & Runtime Invariants
 

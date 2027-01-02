@@ -1,4 +1,4 @@
-import type { CompiledTemplateMeta } from '../index.js'
+import type { CfOgMeta } from '../index.js'
 import type { AtlasFontInfo, FontSlotSpec } from '../ir-compiler.js'
 import type { SfntMetrics } from './font.js'
 import type { ResvgModule } from './resvg.js'
@@ -394,7 +394,7 @@ export async function buildFontAtlas(spec: {
   codepoints?: number[]
   alphaBits?: 4 | 8
   bandHeight?: number
-}): Promise<{ atlas: Uint8Array, meta: Partial<CompiledTemplateMeta> }> {
+}): Promise<{ atlas: Uint8Array, meta: CfOgMeta }> {
   const Resvg = await ensureResvg()
   const { alphaBits = 8, bandHeight = 16 } = spec
   const fontSfntByName: Record<string, Buffer> = {}
@@ -469,7 +469,7 @@ export async function buildFontAtlas(spec: {
     sprites: spriteList,
   })
   logAtlasSummary(stats)
-  const meta: Partial<CompiledTemplateMeta> = {
+  const meta: CfOgMeta = {
     version: 2,
     colorMode: 'rgb',
     bandHeight,
