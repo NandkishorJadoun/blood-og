@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  compileHtmlToRuntimeIR,
   compileTreeToIR,
   parseBorder,
   parseColorRgba,
@@ -966,5 +967,67 @@ describe('hTML template parsing', () => {
       ], 'sans-serif', 20, 400)
       expect(s.matchedFamily).toBe(false)
     }
+  })
+
+  it('preserves comment-like strings inside attrs, splits 2-value gap, copies ellipsis/hideIfEmpty, avoids mutating caller nodes, and validates RGBA slots', () => {
+    const htmlTree = parseTemplateHtml(
+      '<div style="display:flex;justify-content:center;gap:12px 24px;" name="a<!--b-->c" ellipsis="true" hideIfEmpty="false">Hello</div>',
+    )
+    expect(htmlTree.props.name).toBe('a<!--b-->c')
+    expect(htmlTree.children[0]).toMatchObject({
+      type: 'text',
+      props: {
+        ellipsis: 'true',
+        hideIfEmpty: 'false',
+      },
+    })
+
+    const ir = compileTreeToIR({
+      tree: htmlTree,
+      width: 400,
+      height: 200,
+      fontCatalog: [],
+    })
+    // Row gapMain = colGap (24), gapCross = rowGap (12)
+    expect(ir.manifest[32 + 32]).toBe(24)
+    expect(ir.manifest[32 + 33]).toBe(12)
+
+    // flexGrow without margins must not mutate caller ElementNode.props
+    const growingKid = {
+      type: 'box',
+      props: {
+        style: { flexGrow: 1 },
+      },
+      children: [],
+    }
+    compileTreeToIR({
+      tree: {
+        type: 'box',
+        props: {
+          style: {
+            width: 300,
+            height: 100,
+          },
+        },
+        children: [growingKid],
+      },
+      width: 300,
+      height: 100,
+      fontCatalog: [],
+    })
+    expect(growingKid.props.maxWidth).toBeUndefined()
+    expect(growingKid.props.style.maxWidth).toBeUndefined()
+
+    // Invalid RGBA image slot buffer length throws RangeError
+    expect(() => compileHtmlToRuntimeIR('<img slot="av" width="4" height="4" />', {
+      meta: { fonts: [] },
+      values: {
+        av: {
+          width: 4,
+          height: 4,
+          data: new Uint8Array(8),
+        },
+      },
+    })).toThrow(RangeError)
   })
 })

@@ -585,10 +585,13 @@ export function parseJustify(val: unknown): number {
 }
 
 export function camelCaseCss(prop: string): string {
-  return prop
+  const out = prop
     .trim()
     .toLowerCase()
     .replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase())
+  return out === 'webkitLineClamp'
+    ? 'WebkitLineClamp'
+    : out
 }
 
 export function parseInlineStyle(styleStr: string): StyleSpec {

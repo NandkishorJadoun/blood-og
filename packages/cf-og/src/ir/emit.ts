@@ -352,9 +352,22 @@ export function compileTreeToIR({
     const absMargin = isAbs
       ? parseMargin(style, ctxW)
       : null
-    const gapVal = parsePx(style.gap, 0, ctxW)
-    const rowGap = parsePx(style.rowGap, gapVal, ctxH)
-    const colGap = parsePx(style.columnGap, gapVal, ctxW)
+    let gapRowDefault = 0
+    let gapColDefault = 0
+    if (style.gap != null) {
+      if (typeof style.gap === 'number') {
+        gapRowDefault = gapColDefault = parsePx(style.gap, 0, ctxW)
+      }
+      else {
+        const parts = String(style.gap).trim().split(/\s+/).filter(Boolean)
+        gapRowDefault = parsePx(parts[0], 0, ctxH)
+        gapColDefault = parts.length > 1
+          ? parsePx(parts[1], 0, ctxW)
+          : parsePx(parts[0], 0, ctxW)
+      }
+    }
+    const rowGap = parsePx(style.rowGap, gapRowDefault, ctxH)
+    const colGap = parsePx(style.columnGap, gapColDefault, ctxW)
     const gapMain = Math.max(0, Math.min(255, Math.round(isRow ? colGap : rowGap)))
     const gapCross = Math.max(0, Math.min(255, Math.round(isRow ? rowGap : colGap)))
 
@@ -645,15 +658,18 @@ export function compileTreeToIR({
             : (isRow && !(flags & FLAG_FLEX_WRAP)
                 ? rowNonGrowWrapW
                 : innerW)
-          if (growKidW > 0 && kg > 0 && !ks.maxWidth && !ks.width) {
-            kid.props = {
-              ...kid.props,
-              maxWidth: kidParentW,
-              style: { ...ks, maxWidth: kidParentW },
-            }
-          }
+          const nextKid = growKidW > 0 && kg > 0 && !ks.maxWidth && !ks.width
+            ? {
+                ...kid,
+                props: {
+                  ...kid.props,
+                  maxWidth: kidParentW,
+                  style: { ...ks, maxWidth: kidParentW },
+                },
+              }
+            : kid
           queue.push({
-            el: kid,
+            el: nextKid,
             inheritedColor: fgColor,
             inheritedFont: style.fontFamily
               ? String(style.fontFamily).trim()
@@ -861,9 +877,27 @@ function compileTreeToRuntimeIR(
       totalPayload += 5
     }
     else if (typeof raw === 'object' && 'data' in raw && raw.data) {
+      if (
+        !Number.isInteger(raw.width)
+        || !Number.isInteger(raw.height)
+        || raw.width <= 0
+        || raw.height <= 0
+        || raw.width > 0xFFFF
+        || raw.height > 0xFFFF
+      ) {
+        throw new RangeError(
+          `cf-og: RGBA image slot "${name}" dimensions must be integers in [1, 65535] (got ${raw.width}x${raw.height})`,
+        )
+      }
       const px = raw.data instanceof Uint8Array
         ? raw.data
         : new Uint8Array(raw.data)
+      const expectedBytes = raw.width * raw.height * 4
+      if (px.length < expectedBytes) {
+        throw new RangeError(
+          `cf-og: RGBA image slot "${name}" buffer length (${px.length}) is smaller than ${raw.width}x${raw.height}x4 (${expectedBytes})`,
+        )
+      }
       const buf = new Uint8Array(4 + px.length)
       const dv = new DataView(buf.buffer)
       dv.setUint16(0, raw.width, true)

@@ -667,4 +667,27 @@ describe('cf-og/vite', () => {
     }, root)
     expect(hashA.hash).not.toBe(hashB.hash)
   })
+
+  it('skips XML-forbidden control characters in custom atlas codepoints without throwing', async () => {
+    const { meta } = await buildFontAtlas({
+      fonts: {
+        mono: fs.readFileSync(monoFontPath),
+      },
+      fontSlots: {
+        body: {
+          font: 'mono',
+          size: 16,
+        },
+      },
+      codepoints: [
+        0x00,
+        0x08,
+        0x0B,
+        0x1F,
+        0x20,
+        0x41,
+      ],
+    })
+    expect(meta.fontSlots).toBe(1)
+  })
 })

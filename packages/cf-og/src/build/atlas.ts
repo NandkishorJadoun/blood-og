@@ -206,7 +206,8 @@ function buildAtlasV2({
       }
 
       const advQ4 = Math.round(m.advanceUnits(cp) * useScale * 16)
-      if (cp === 0x20) {
+      const isXmlForbiddenCtrl = cp < 0x20 && cp !== 0x09 && cp !== 0x0A && cp !== 0x0D
+      if (cp === 0x20 || isXmlForbiddenCtrl) {
         glyphEntries.push({
           cp,
           chunkIdx: -1,

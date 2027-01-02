@@ -119,7 +119,6 @@ The runtime compiler (`compileHtmlToRuntimeIR`) supports a focused, fast subset 
 
 ### Current Limitations
 - No directional borders (`border-top`/`bottom`/`left`/`right`) or `hsl()`/`hsla()` yet
-- No mixed inline text runs (e.g. `<div>Hello <span>world</span></div>`)
 - `linear-gradient` is supported on the root element only when no `background` SVG is active
 - No runtime font decoding, remote image fetching, or RTL/complex shaping
 

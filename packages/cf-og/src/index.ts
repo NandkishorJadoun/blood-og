@@ -219,7 +219,11 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
   const maxRowStride = maxRowBytes + 1
   const rawLen = maxHeight * maxRowBytes
   const bandBufLen = allocBandHeight * maxRowStride
-  const maxOutCap = Math.ceil(rawLen * 1.16) + OUT_CAP_EXTRA
+  const worstCaseBandOut = bandBufLen + ((bandBufLen + 7) >> 3) + 16
+  const maxOutCap = Math.max(
+    Math.ceil(rawLen * 1.16),
+    maxBandCount * worstCaseBandOut,
+  ) + OUT_CAP_EXTRA
   let outCap = Math.min(maxOutCap, INITIAL_OUT_CAP)
   const scratchU32 = Math.max(128, maxNodes * 13 + maxBandCount + maxSlots * 3)
 
@@ -286,7 +290,6 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
     },
     render(input: OgInput, renderOpts: HtmlRenderOptions = {}): HtmlRenderResult {
       const wasCold = coldFlag
-      coldFlag = false
 
       const width = renderOpts.width ?? meta?.width ?? maxWidth
       const height = renderOpts.height ?? meta?.height ?? maxHeight
@@ -391,6 +394,7 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
 
       const png = new Uint8Array(e.memory.buffer, outPtr, len).slice()
       const renderMs = nowMs() - renderStart
+      coldFlag = false
       return {
         png,
         cold: wasCold,

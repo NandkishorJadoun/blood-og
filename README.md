@@ -73,7 +73,7 @@ Use the `background` fast path for `1200×630` diagonal gradients and complex st
 
 ### Local (Node V8 & Bun JSC)
 
-- **Wasm binary**: `47,438 B` raw / `19,129 B` gzip (zero imports)
+- **Wasm binary**: `49,676 B` raw / `20,208 B` gzip (zero imports)
 - **Linear-memory growth**: `0 B` (`9,024 KB → 9,024 KB` with background; `6,848 KB → 6,848 KB` without)
 - **Node V8 mixed warm**: **`2.987 ms`** (`p95 3.744 ms`) with background; **`6.072 ms`** (`p95 8.139 ms`) dynamic HTML only
 - **Bun JSC mixed warm**: **`3.173 ms`** (`p95 4.029 ms`) with background; **`6.433 ms`** (`p95 7.956 ms`) dynamic HTML only

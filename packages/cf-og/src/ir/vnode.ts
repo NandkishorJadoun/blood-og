@@ -27,11 +27,25 @@ function isVNodeLike(value: unknown): value is OgVNode {
 }
 
 function normalizeStyleValue(raw: unknown): StyleSpec | undefined {
-  if (raw == null)
+  if (raw == null || raw === false)
     return undefined
   if (typeof raw === 'string')
     return parseInlineStyle(raw)
-  if (typeof raw !== 'object' || Array.isArray(raw))
+  if (Array.isArray(raw)) {
+    const merged: StyleSpec = {}
+    let hasAny = false
+    for (const item of raw) {
+      const part = normalizeStyleValue(item)
+      if (part) {
+        Object.assign(merged, part)
+        hasAny = true
+      }
+    }
+    return hasAny
+      ? merged
+      : undefined
+  }
+  if (typeof raw !== 'object')
     return undefined
   const out: StyleSpec = {}
   for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
@@ -40,7 +54,9 @@ function normalizeStyleValue(raw: unknown): StyleSpec | undefined {
     const normKey = key.includes('-')
       ? camelCaseCss(key)
       : key
-    out[normKey] = val
+    out[normKey === 'webkitLineClamp'
+      ? 'WebkitLineClamp'
+      : normKey] = val
   }
   return out
 }

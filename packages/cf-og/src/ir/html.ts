@@ -149,6 +149,10 @@ function makeImplicitTextChild(node: ElementNode, children: string[]): ElementNo
     childProps.maxLines = node.props.maxLines
   if (node.props.uppercase !== undefined)
     childProps.uppercase = node.props.uppercase
+  if (node.props.ellipsis !== undefined)
+    childProps.ellipsis = node.props.ellipsis
+  if (node.props.hideIfEmpty !== undefined)
+    childProps.hideIfEmpty = node.props.hideIfEmpty
   return {
     type: 'text',
     props: childProps,
@@ -250,7 +254,7 @@ export function promoteTextBoxes(node: ElementNode | string, isRoot = false): El
 }
 
 export function parseTemplateHtml(html: string): ElementNode {
-  const src = String(html).replace(/<!--[\s\S]*?-->/g, '')
+  const src = String(html)
   const root: ElementNode = { type: 'root', props: {}, children: [] }
   const stack: ElementNode[] = [root]
   const tagStack: string[] = ['root']
@@ -264,6 +268,15 @@ export function parseTemplateHtml(html: string): ElementNode {
     }
     if (lt > i) {
       appendHtmlText(stack[stack.length - 1]!, src.slice(i, lt), peekNextTag(src, lt))
+    }
+
+    // Skip HTML comments without stripping comment-like sequences inside quoted attributes or raw blocks
+    if (src.startsWith('<!--', lt)) {
+      const end = src.indexOf('-->', lt + 4)
+      i = end < 0
+        ? src.length
+        : end + 3
+      continue
     }
 
     // Skip raw non-visual blocks (<svg>, <style>, <script>, <noscript>, <head>)

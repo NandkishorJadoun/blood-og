@@ -327,4 +327,23 @@ describe('vNode IR & Wasm render parity', () => {
       children: ['Visible'],
     })
   })
+
+  it('merges style arrays and normalizes webkit-line-clamp to WebkitLineClamp', () => {
+    const node = normalizeVNodeToElementNode({
+      type: 'p',
+      props: {
+        style: [
+          { color: '#111' },
+          null,
+          false,
+          { 'webkit-line-clamp': 3, 'color': '#fff' },
+        ],
+        children: 'Clamped',
+      },
+    })
+    expect(node.props.style).toEqual({
+      color: '#fff',
+      WebkitLineClamp: 3,
+    })
+  })
 })

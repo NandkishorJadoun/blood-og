@@ -841,4 +841,175 @@ describe('imageResponse & Wasm renderer', () => {
       expect(readIhdr(res.png).height).toBe(meta.height)
     }
   })
+
+  it('keeps cold=true after a failed first render and fixes uppercase accents, border-box insets, and NODE_IMAGE bg/border', () => {
+    const renderer = createHtmlRenderer({
+      wasm: wasmModule,
+      atlas,
+      meta,
+      maxWidth: 320,
+      maxHeight: 160,
+    })
+
+    expect(() => renderer.render('<div>Bad</div>', {
+      width: 999,
+      height: 100,
+    })).toThrow()
+
+    const firstOk = renderer.render(
+      '<div style="display:flex;width:160px;height:80px;background:#000000;border:10px solid #ff0000;"><div style="width:40px;height:40px;background:#00ff00;"></div></div>',
+      {
+        width: 160,
+        height: 80,
+      },
+    )
+    expect(firstOk.cold).toBe(true)
+    const secondOk = renderer.render(
+      '<div style="width:160px;height:80px;background:#000000;"></div>',
+      {
+        width: 160,
+        height: 80,
+      },
+    )
+    expect(secondOk.cold).toBe(false)
+
+    // Border-box insets child content inside the 10px border
+    const boxImg = decodeRgbPng(firstOk.png)
+    const pxAt = (img: { width: number, pixels: Uint8Array }, x: number, y: number) => {
+      const i = (y * img.width + x) * 3
+      return [
+        img.pixels[i],
+        img.pixels[i + 1],
+        img.pixels[i + 2],
+      ]
+    }
+    expect(pxAt(boxImg, 5, 5)).toEqual([255, 0, 0])
+    expect(pxAt(boxImg, 12, 12)).toEqual([0, 255, 0])
+
+    // NODE_IMAGE renders background and border even with transparent sprite pixels
+    const imgRes = renderer.render(
+      '<div style="display:flex;width:100px;height:60px;background:#000000;"><img slot="pic" style="width:40px;height:40px;background:#00ff00;border:4px solid #ff0000;" /></div>',
+      {
+        width: 100,
+        height: 60,
+        values: {
+          pic: {
+            width: 1,
+            height: 1,
+            data: new Uint8Array([0, 0, 0, 0]),
+          },
+        },
+      },
+    )
+    const imgDecoded = decodeRgbPng(imgRes.png)
+    expect(pxAt(imgDecoded, 1, 20)).toEqual([255, 0, 0])
+    expect(pxAt(imgDecoded, 20, 20)).toEqual([0, 255, 0])
+
+    // text-transform: uppercase maps Latin-1 lowercase accents (é -> É)
+    const upperLower = renderer.render(
+      '<div style="display:flex;width:120px;height:60px;padding:8px;background:#000000;"><p style="font-family:jakarta;font-size:25px;color:#ffffff;text-transform:uppercase;">é</p></div>',
+      {
+        width: 120,
+        height: 60,
+      },
+    )
+    const directUpper = renderer.render(
+      '<div style="display:flex;width:120px;height:60px;padding:8px;background:#000000;"><p style="font-family:jakarta;font-size:25px;color:#ffffff;">É</p></div>',
+      {
+        width: 120,
+        height: 60,
+      },
+    )
+    expect(upperLower.png).toEqual(directUpper.png)
+  })
+
+  it('rejects malformed manifest dimensions and out-of-range child indices in direct og_render', () => {
+    const inst = new WebAssembly.Instance(wasmModule, {})
+    const e = inst.exports as unknown as {
+      memory: WebAssembly.Memory
+      __wasm_call_ctors?: () => void
+      blood_alloc: (bytes: number, align: number) => number
+      og_init_crc_table: (crcPtr: number, crcLen: number) => void
+      og_render: (...args: number[]) => number
+    }
+    e.__wasm_call_ctors?.()
+    const alloc = (bytes: number) => e.blood_alloc(Math.max(16, bytes), 16) >>> 0
+    const rawPtr = alloc(64 * 64 * 3)
+    const tplPtr = alloc(64)
+    const atlasPtr = alloc(atlas.length)
+    const manifestPtr = alloc(256)
+    const payloadPtr = alloc(64)
+    const outPtr = alloc(4096)
+    const crcPtr = alloc(256 * 4)
+    const hashPtr = alloc(8192 * 4)
+    const scratchPtr = alloc(1024 * 4)
+    const bandBufPtr = alloc(16 * (64 * 3 + 1))
+
+    new Uint8Array(e.memory.buffer, atlasPtr, atlas.length).set(atlas)
+    e.og_init_crc_table(crcPtr, 256)
+    const payload = new Uint8Array(12)
+    new DataView(payload.buffer).setUint32(0, 0x50474F42, true)
+    new Uint8Array(e.memory.buffer, payloadPtr, payload.length).set(payload)
+
+    const compiled = compileHtmlToRuntimeIR('<div style="width:32px;height:32px;"></div>', {
+      meta,
+      width: 32,
+      height: 32,
+    })
+    const zeroW = compiled.manifest.slice()
+    new DataView(zeroW.buffer).setUint16(8, 0, true)
+    new Uint8Array(e.memory.buffer, manifestPtr, zeroW.length).set(zeroW)
+    expect(e.og_render(
+      rawPtr,
+      64 * 64 * 3,
+      tplPtr,
+      0,
+      atlasPtr,
+      atlas.length,
+      manifestPtr,
+      zeroW.length,
+      payloadPtr,
+      payload.length,
+      outPtr,
+      4096,
+      crcPtr,
+      256,
+      hashPtr,
+      8192,
+      scratchPtr,
+      1024,
+      bandBufPtr,
+      16 * (64 * 3 + 1),
+    ) >>> 0).toBe(0)
+
+    // Out-of-range firstChild/childCount on a valid root box must not crash or trap.
+    const badChild = compiled.manifest.slice()
+    const bdv = new DataView(badChild.buffer)
+    bdv.setUint16(32 + 10, 0, true)
+    bdv.setUint16(32 + 12, 99, true)
+    new Uint8Array(e.memory.buffer, manifestPtr, badChild.length).set(badChild)
+    const len = e.og_render(
+      rawPtr,
+      64 * 64 * 3,
+      tplPtr,
+      0,
+      atlasPtr,
+      atlas.length,
+      manifestPtr,
+      badChild.length,
+      payloadPtr,
+      payload.length,
+      outPtr,
+      4096,
+      crcPtr,
+      256,
+      hashPtr,
+      8192,
+      scratchPtr,
+      1024,
+      bandBufPtr,
+      16 * (64 * 3 + 1),
+    ) >>> 0
+    expect(len).toBeGreaterThan(0)
+  })
 })
