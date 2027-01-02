@@ -32,7 +32,6 @@ export type {
   OgVNodeType,
   RgbaImageInput,
   RuntimeIRMeta,
-  SlotKind,
   SlotValue,
   StyleSpec,
 } from './ir/types.js'

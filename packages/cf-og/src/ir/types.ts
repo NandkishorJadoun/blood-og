@@ -133,7 +133,6 @@ export interface RgbaImageInput {
 }
 
 export type SlotValue = string | string[] | RgbaImageInput | number | null | undefined
-export type SlotKind = 'text' | 'image'
 
 export interface RuntimeIRMeta {
   width?: number
@@ -159,7 +158,6 @@ export interface CompileTreeOptions {
 export interface CompileTreeResult {
   manifest: Uint8Array
   slotNames: string[]
-  slotKinds: SlotKind[]
   nodeIndexByName: Record<string, number>
   nodeCount: number
   warnings: string[]

@@ -6,7 +6,6 @@ import type {
   ElementNode,
   OgVNode,
   PxContext,
-  SlotKind,
   SlotValue,
   StyleSpec,
 } from './types.js'
@@ -126,19 +125,17 @@ export function compileTreeToIR({
   }
 
   const slotNames: string[] = []
-  const slotKinds: SlotKind[] = []
   const slotIndexByName = new Map<string, number>()
   const nodeIndexByName: Record<string, number> = {}
   const staticStrings: Uint8Array[] = []
   let staticStrLen = 0
 
-  const ensureSlot = (name: string, kind: SlotKind): number => {
+  const ensureSlot = (name: string): number => {
     const existing = slotIndexByName.get(name)
     if (existing !== undefined)
       return existing
     const idx = slotNames.length
     slotNames.push(name)
-    slotKinds.push(kind)
     slotIndexByName.set(name, idx)
     return idx
   }
@@ -330,7 +327,7 @@ export function compileTreeToIR({
     else if (kind === NODE_IMAGE) {
       const slotName = props.slot ?? props.name
       if (slotName && !(inlineValues && inlineValues[slotName] === undefined && props.sprite)) {
-        slotIdx = ensureSlot(slotName, 'image')
+        slotIdx = ensureSlot(slotName)
       }
       if (props.sprite != null && spriteIndexByName.has(props.sprite)) {
         spriteIdx = spriteIndexByName.get(props.sprite)!
@@ -611,7 +608,6 @@ export function compileTreeToIR({
   return {
     manifest,
     slotNames,
-    slotKinds,
     nodeIndexByName,
     nodeCount: nodes.length,
     warnings,
@@ -648,18 +644,17 @@ function compileTreeToRuntimeIR(
     onWarning,
   })
 
-  // Encode only the dynamic slots referenced by the HTML (inline RGBA images / sprites / text)
+  // Encode only the dynamic image slots referenced by the HTML (inline RGBA images / sprites)
   const slots: Array<{ kind: number, bytes: Uint8Array | null }> = []
   let totalPayload = PAYLOAD_HDR_SIZE
   for (let i = 0; i < ir.slotNames.length; i++) {
     const name = ir.slotNames[i]!
-    const kindHint = ir.slotKinds[i]
     const raw = inlineValues[name]
     if (raw == null) {
       slots.push({ kind: PSLOT_TEXT, bytes: null })
       totalPayload += 5
     }
-    else if (kindHint === 'image' && typeof raw === 'object' && 'data' in raw && raw.data) {
+    else if (typeof raw === 'object' && 'data' in raw && raw.data) {
       const px = raw.data instanceof Uint8Array
         ? raw.data
         : new Uint8Array(raw.data)
@@ -671,7 +666,7 @@ function compileTreeToRuntimeIR(
       slots.push({ kind: PSLOT_RGBA, bytes: buf })
       totalPayload += 5 + buf.length
     }
-    else if (kindHint === 'image') {
+    else {
       const idx = typeof raw === 'number'
         ? raw
         : (spriteIndexByName.get(String(raw)) ?? NONE_U16)
@@ -679,11 +674,6 @@ function compileTreeToRuntimeIR(
       new DataView(buf.buffer).setUint16(0, idx, true)
       slots.push({ kind: PSLOT_SPRITE, bytes: buf })
       totalPayload += 5 + 2
-    }
-    else {
-      const bytes = textEncoder.encode(String(raw))
-      slots.push({ kind: PSLOT_TEXT, bytes })
-      totalPayload += 5 + bytes.length
     }
   }
 

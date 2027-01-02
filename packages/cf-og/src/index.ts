@@ -1,4 +1,4 @@
-import type { AtlasFontInfo, CompileHtmlRuntimeOptions, CompileHtmlRuntimeResult, OgInput, OgVNode, OgVNodeChild, OgVNodeType, RgbaImageInput, RuntimeIRMeta, SlotKind, SlotValue } from './ir-compiler.js'
+import type { AtlasFontInfo, CompileHtmlRuntimeOptions, CompileHtmlRuntimeResult, OgInput, OgVNode, OgVNodeChild, OgVNodeType, RgbaImageInput, RuntimeIRMeta, SlotValue } from './ir-compiler.js'
 // cf-og v2 runtime (Cloudflare Workers, Node, Bun compatible — zero Node built-ins)
 import {
   compileHtmlToRuntimeIR,
@@ -16,7 +16,6 @@ export type {
   OgVNodeType,
   RgbaImageInput,
   RuntimeIRMeta,
-  SlotKind,
   SlotValue,
 }
 
