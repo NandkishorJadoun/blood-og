@@ -171,8 +171,13 @@ fn remeasure_after_widen(
                     let (_c_bt, c_br, _c_bb, c_bl) = node_borders(manifest, cno)
                     let c_pl = manifest[cno + 31].to_i64() + c_bl
                     let c_pr = manifest[cno + 29].to_i64() + c_br
-                    let c_fit_w = c_wd + c_pl + c_pr
-                    let c_fw = if c_fit_w > cw { cw } else { c_fit_w }
+                    let c_align = manifest[cno + 6]
+                    let c_fw = if c_align == 1u8 || c_align == 2u8 {
+                        cw
+                    } else {
+                        let c_fit_w = c_wd + c_pl + c_pr
+                        if c_fit_w > cw { cw } else { c_fit_w }
+                    }
                     lay_set(mut scratch, cn, 2, c_fw)
                     let old_bh = lay_get(scratch, kn, 3)
                     let new_ch = lay_get(scratch, cn, 3)
@@ -1032,7 +1037,8 @@ pub fn og_render(
             let kind = manifest[no]
             let flags = manifest[no + 1]
             let op = (sty_get(scratch, sty_base, ni, 2) & 0xFFu32).to_u64()
-            let has_bg = (flags & FLAG_HAS_BG) != 0u8 && rgba_a(sty_get(scratch, sty_base, ni, 1)) > 0 && op > 0
+            let skip_root_bg = !has_tpl && ni == 0 && kind == NODE_BOX
+            let has_bg = !skip_root_bg && (flags & FLAG_HAS_BG) != 0u8 && rgba_a(sty_get(scratch, sty_base, ni, 1)) > 0 && op > 0
             let (bt, br, bb, bl) = node_borders(manifest, no)
             let has_b = (bt > 0 || br > 0 || bb > 0 || bl > 0) && op > 0
             let draws = debug || has_bg || has_b || kind != NODE_BOX
@@ -1172,7 +1178,7 @@ pub fn og_render(
                     }
                 }
             } else if kind == NODE_IMAGE {
-                draw_rounded_rect_rgb(mut raw, width, height, nx, ny, nw, nh, radius, 0, 0, 0, 0, bg_rgba, 0u32, 0u32, 0u32, 0u32, opacity, has_bg, false)
+                draw_rounded_rect_rgb(mut raw, width, height, nx, ny, nw, nh, radius, bt, br, bb, bl, bg_rgba, bt_rgba, br_rgba, bb_rgba, bl_rgba, opacity, has_bg, has_b)
                 let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
                 let valid_slot = slot_idx != NONE_U16 && slot_idx < slot_count
                 if valid_slot && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_RGBA.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 4u32 {
@@ -1182,7 +1188,7 @@ pub fn og_render(
                         let sw = rd_u16_le(payload, doff).to_i64()
                         let sh = rd_u16_le(payload, doff + 2).to_i64()
                         if sw > 0 && sh > 0 && dlen - 4 >= (sw * sh).to_u64() * 4 {
-                            blit_rgba_sprite(mut raw, width, height, payload, doff + 4, sw, sh, nx, ny, nw, nh, radius, opacity)
+                            blit_rgba_sprite(mut raw, width, height, payload, doff + 4, sw, sh, nx, ny, nw, nh, radius, bt, br, bb, bl, opacity)
                         }
                     }
                 } else {
@@ -1203,12 +1209,9 @@ pub fn og_render(
                         let sh = rd_u16_le(atlas, so + 10).to_i64()
                         let need = (sw * sh).to_u64() * 4
                         if pix_off > 0 && sw > 0 && sh > 0 && pix_off <= atlas.len() && need <= atlas.len() - pix_off {
-                            blit_rgba_sprite(mut raw, width, height, atlas, pix_off, sw, sh, nx, ny, nw, nh, radius, opacity)
+                            blit_rgba_sprite(mut raw, width, height, atlas, pix_off, sw, sh, nx, ny, nw, nh, radius, bt, br, bb, bl, opacity)
                         }
                     }
-                }
-                if has_b {
-                    draw_rounded_rect_rgb(mut raw, width, height, nx, ny, nw, nh, radius, bt, br, bb, bl, bg_rgba, bt_rgba, br_rgba, bb_rgba, bl_rgba, opacity, false, true)
                 }
             }
 

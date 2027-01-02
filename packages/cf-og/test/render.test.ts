@@ -1062,6 +1062,51 @@ describe('imageResponse & Wasm renderer', () => {
       }
     }
 
+    // NODE_IMAGE with translucent border insets both bg and opaque sprite (no green bleed under red border)
+    const imgBorderRes = renderer.render(
+      '<div style="display:flex;width:80px;height:60px;background:#000000;"><img slot="pic" style="width:40px;height:40px;background:#00ff00;border:10px solid rgba(255,0,0,0.5);" /></div>',
+      {
+        width: 80,
+        height: 60,
+        values: {
+          pic: {
+            width: 1,
+            height: 1,
+            data: new Uint8Array([0, 255, 0, 255]),
+          },
+        },
+      },
+    )
+    const imgBorderDecoded = decodeRgbPng(imgBorderRes.png)
+    expect(pxAt(imgBorderDecoded, 5, 20)).toEqual([128, 0, 0]) // red 50% over black, zero green leak
+    expect(pxAt(imgBorderDecoded, 20, 20)).toEqual([0, 255, 0]) // sprite inside inner box
+
+    // Margin-wrapped text-align: center/right stays aligned across the grown box width
+    const centerMarginRes = renderer.render(
+      '<div style="display:flex;width:240px;height:60px;background:#000000;"><p style="flex-grow:1;margin:0 8px;font-family:jakarta;font-size:25px;color:#ffffff;text-align:center;">Hi</p></div>',
+      {
+        width: 240,
+        height: 60,
+      },
+    )
+    const centerMarginImg = decodeRgbPng(centerMarginRes.png)
+    let minX = 240
+    let maxX = -1
+    for (let y = 0; y < 60; y++) {
+      for (let x = 0; x < 240; x++) {
+        const [r, g, b] = pxAt(centerMarginImg, x, y)
+        if ((r ?? 0) + (g ?? 0) + (b ?? 0) > 60) {
+          if (x < minX)
+            minX = x
+          if (x > maxX)
+            maxX = x
+        }
+      }
+    }
+    expect(minX).toBeLessThan(maxX)
+    // Midpoint of "Hi" ink should be near canvas center (120px)
+    expect(Math.abs((minX + maxX) / 2 - 120)).toBeLessThan(15)
+
     // text-transform: uppercase maps Latin-1 lowercase accents (é -> É)
     const upperLower = renderer.render(
       '<div style="display:flex;width:120px;height:60px;padding:8px;background:#000000;"><p style="font-family:jakarta;font-size:25px;color:#ffffff;text-transform:uppercase;">é</p></div>',

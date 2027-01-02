@@ -426,7 +426,8 @@ fn measure_wrapped_text(
     }
 }
 
-// Blit straight RGBA8 sprite with optional nearest-neighbor scaling, rounded-rect/circle SDF clip, and opacity.
+// Blit straight RGBA8 sprite inset inside optional per-side borders `(bt, br, bb, bl)`
+// with nearest-neighbor scaling, rounded-rect/ellipse SDF clip, and opacity.
 @overflow(wrap)
 fn blit_rgba_sprite(
     mut raw: [u8],
@@ -441,19 +442,27 @@ fn blit_rgba_sprite(
     dw: i64,
     dh: i64,
     radius_in: i64,
+    bt: i64,
+    br: i64,
+    bb: i64,
+    bl: i64,
     opacity: u64,
 ) {
-    if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || opacity == 0 {
+    let ix = dx + bl
+    let iy = dy + bt
+    let iw = dw - bl - br
+    let ih = dh - bt - bb
+    if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || iw <= 0 || ih <= 0 || opacity == 0 {
         return
     }
     let max_r = (if dw < dh { dw } else { dh }) / 2
     let radius = if radius_in > max_r { max_r } else if radius_in < 0 { 0 } else { radius_in }
     let row_bytes = width.to_u64() * 3
 
-    let cy0 = if dy < 0 { 0 } else { dy }
-    let cy1 = if dy + dh > height { height } else { dy + dh }
-    let cx0 = if dx < 0 { 0 } else { dx }
-    let cx1 = if dx + dw > width { width } else { dx + dw }
+    let cy0 = if iy < 0 { 0 } else { iy }
+    let cy1 = if iy + ih > height { height } else { iy + ih }
+    let cx0 = if ix < 0 { 0 } else { ix }
+    let cx1 = if ix + iw > width { width } else { ix + iw }
 
     let r_outer = radius * 256
     let outer_hi = (r_outer + 128) * (r_outer + 128)
@@ -461,23 +470,24 @@ fn blit_rgba_sprite(
     let outer_span = outer_hi - outer_lo
 
     for y in cy0..cy1 {
-        let ly = y - dy
-        let sy = (ly * sh) / dh
+        let ly = y - iy
+        let sy = (ly * sh) / ih
         let srow = src_off + (sy * sw).to_u64() * 4
         let drow = y.to_u64() * row_bytes
 
-        let dy_top = radius - 1 - ly
-        let dy_bot = ly - (dh - radius)
+        let dy_top = dy + radius - 1 - y
+        let dy_bot = y - (dy + dh - radius)
         let rdy = if dy_top > 0 { dy_top } else if dy_bot > 0 { dy_bot } else { 0 }
         let rdy2 = (rdy * 256) * (rdy * 256)
+        let by = if dy_top > 0 { bt } else { bb }
 
         for x in cx0..cx1 {
-            let lx = x - dx
+            let lx = x - ix
             let mask_cov = if radius == 0 || rdy == 0 {
                 255u64
             } else {
-                let dx_l = radius - 1 - lx
-                let dx_r = lx - (dw - radius)
+                let dx_l = dx + radius - 1 - x
+                let dx_r = x - (dx + dw - radius)
                 let rdx = if dx_l > 0 { dx_l } else if dx_r > 0 { dx_r } else { 0 }
                 if rdx == 0 {
                     255u64
@@ -485,17 +495,21 @@ fn blit_rgba_sprite(
                     let d2 = rdx * rdx * 65536 + rdy2
                     if d2 >= outer_hi {
                         0u64
-                    } else if d2 <= outer_lo {
-                        255u64
-                    } else if outer_span > 0 {
-                        (((outer_hi - d2) * 255) / outer_span).to_u64()
                     } else {
-                        255u64
+                        let outer_cov = if d2 <= outer_lo {
+                            255u64
+                        } else if outer_span > 0 {
+                            (((outer_hi - d2) * 255) / outer_span).to_u64()
+                        } else {
+                            255u64
+                        }
+                        let bx = if dx_l > 0 { bl } else { br }
+                        corner_fill_cov(outer_cov, rdx, rdy, radius, bx, by, true)
                     }
                 }
             }
             if mask_cov > 0 {
-                let sx = (lx * sw) / dw
+                let sx = (lx * sw) / iw
                 let sp = srow + sx.to_u64() * 4
                 let sa = mul255(mul255(src[sp + 3].to_u64(), opacity), mask_cov)
                 if sa > 0 {

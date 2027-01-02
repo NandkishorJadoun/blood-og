@@ -60,6 +60,46 @@ fn blend_fill_and_border_px(
     raw[off + 2] = (((pb + db * inv) * 257 + 32768) >> 16).to_u8()
 }
 
+// Exact inner fill coverage (0..=outer_cov) for a corner quadrant with outer
+// `radius` and adjacent border widths `(bx, by)`.
+@overflow(wrap)
+priv fn corner_fill_cov(
+    outer_cov: u64,
+    dx_c: i64,
+    dy_c: i64,
+    radius: i64,
+    bx: i64,
+    by: i64,
+    inside_rect: bool,
+) -> u64 {
+    if bx == 0 && by == 0 {
+        return outer_cov
+    }
+    if bx >= radius || by >= radius {
+        return if inside_rect { outer_cov } else { 0u64 }
+    }
+    let rx = radius - bx
+    let ry = radius - by
+    let er = rx * ry * 256
+    let half = (rx + ry) * 64
+    let e_hi = (er + half) * (er + half)
+    let e_lo = if er > half { (er - half) * (er - half) } else { 0 }
+    let e_span = e_hi - e_lo
+    let ux = dx_c * ry * 256
+    let vy = dy_c * rx * 256
+    let ed2 = ux * ux + vy * vy
+    if ed2 >= e_hi {
+        0u64
+    } else if ed2 <= e_lo {
+        outer_cov
+    } else if e_span > 0 {
+        let raw_fc = (((e_hi - ed2) * 255) / e_span).to_u64()
+        if raw_fc < outer_cov { raw_fc } else { outer_cov }
+    } else {
+        0u64
+    }
+}
+
 priv fn pick_axis_border_color(
     in_top: bool,
     in_bot: bool,
@@ -389,31 +429,8 @@ priv fn draw_rounded_rect_rgb(
                                     blend_px(mut raw, off, fr, fg, fb, mul255(fa, outer_cov))
                                 }
                             } else {
-                                let fill_cov = if bx >= radius || by >= radius {
-                                    let inside = x >= x0 + bl && x < x1 - br && y >= y0 + bt && y < y1 - bb
-                                    if inside { outer_cov } else { 0u64 }
-                                } else {
-                                    let rx = radius - bx
-                                    let ry = radius - by
-                                    let er = rx * ry * 256
-                                    let half = (rx + ry) * 64
-                                    let e_hi = (er + half) * (er + half)
-                                    let e_lo = if er > half { (er - half) * (er - half) } else { 0 }
-                                    let e_span = e_hi - e_lo
-                                    let ux = dx * ry * 256
-                                    let vy = dy * rx * 256
-                                    let ed2 = ux * ux + vy * vy
-                                    if ed2 >= e_hi {
-                                        0u64
-                                    } else if ed2 <= e_lo {
-                                        outer_cov
-                                    } else if e_span > 0 {
-                                        let raw_fc = (((e_hi - ed2) * 255) / e_span).to_u64()
-                                        if raw_fc < outer_cov { raw_fc } else { outer_cov }
-                                    } else {
-                                        0u64
-                                    }
-                                }
+                                let inside = x >= x0 + bl && x < x1 - br && y >= y0 + bt && y < y1 - bb
+                                let fill_cov = corner_fill_cov(outer_cov, dx, dy, radius, bx, by, inside)
                                 let border_cov = if outer_cov > fill_cov { outer_cov - fill_cov } else { 0 }
                                 let eff_fa_cov = if do_fill { mul255(fa, fill_cov) } else { 0u64 }
                                 if border_cov > 0 {
