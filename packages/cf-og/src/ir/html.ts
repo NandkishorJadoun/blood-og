@@ -102,7 +102,13 @@ function hasRootGradientBg(style: StyleSpec | undefined): boolean {
   if (!style)
     return false
   const bgRaw = style.backgroundColor ?? style.background ?? null
-  return parseLinearGradient(bgRaw) !== null
+  const rawColor = style.color != null
+    ? String(style.color).trim()
+    : ''
+  const fallbackColor = rawColor && !['currentcolor', 'inherit'].includes(rawColor.toLowerCase())
+    ? rawColor
+    : '#181615'
+  return parseLinearGradient(bgRaw, fallbackColor) !== null
 }
 
 function pickTextStyle(style: StyleSpec | undefined): StyleSpec {

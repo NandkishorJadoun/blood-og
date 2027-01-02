@@ -130,6 +130,7 @@ interface QueueItem {
   el: ElementNode
   inheritedColor: string
   inheritedFont: string
+  inheritedFontSize: number
   parentW: number
   parentH: number
   parentIsCol: boolean
@@ -185,12 +186,12 @@ export function compileTreeToIR({
     return { off, len: bytes.length }
   }
 
-  const resolveNodeFont = (style: StyleSpec, inheritedFont: string): number => {
+  const resolveNodeFont = (style: StyleSpec, inheritedFont: string, sizeCtx: PxContext): number => {
     const rawFam = style.fontFamily
       ? String(style.fontFamily).trim()
       : ''
     const fontName = rawFam || inheritedFont
-    const size = parsePx(style.fontSize, 20)
+    const size = parsePx(style.fontSize, sizeCtx.fontSize ?? 20, sizeCtx)
     const weight = parseFontWeight(style.fontWeight)
     const match = matchPrebakedFont(fontCatalog, fontName, size, weight)
     const matched = fontCatalog[match.index]
@@ -226,6 +227,7 @@ export function compileTreeToIR({
       el: tree,
       inheritedColor: '#181615',
       inheritedFont: defaultFont,
+      inheritedFontSize: 16,
       parentW: width,
       parentH: height,
       parentIsCol: false,
@@ -240,8 +242,30 @@ export function compileTreeToIR({
     const el = item.el
     const props = el.props ?? {}
     const style = props.style ?? {}
-    const ctxW: PxContext = { canvasW: width, canvasH: height, refSize: item.parentW }
-    const ctxH: PxContext = { canvasW: width, canvasH: height, refSize: item.parentH }
+    const fontSizeCtx: PxContext = {
+      canvasW: width,
+      canvasH: height,
+      refSize: item.inheritedFontSize,
+      fontSize: item.inheritedFontSize,
+      rootFontSize: 16,
+    }
+    const nodeFontSize = style.fontSize != null
+      ? parsePx(style.fontSize, item.inheritedFontSize, fontSizeCtx)
+      : item.inheritedFontSize
+    const ctxW: PxContext = {
+      canvasW: width,
+      canvasH: height,
+      refSize: item.parentW,
+      fontSize: nodeFontSize,
+      rootFontSize: 16,
+    }
+    const ctxH: PxContext = {
+      canvasW: width,
+      canvasH: height,
+      refSize: item.parentH,
+      fontSize: nodeFontSize,
+      rootFontSize: 16,
+    }
 
     const nodeName = props.name ?? props.id ?? null
     if (nodeName && !props.slot)
@@ -286,7 +310,7 @@ export function compileTreeToIR({
       : rawFgColor
     const bgRaw = style.backgroundColor ?? style.background ?? null
     const rootGrad = ni === 0 && kind === NODE_BOX && solidBg
-      ? parseLinearGradient(bgRaw)
+      ? parseLinearGradient(bgRaw, fgColor)
       : null
     let bgRgba = 0
     let effFgRgbaOverride: number | null = null
@@ -298,7 +322,7 @@ export function compileTreeToIR({
       rootGradAngle = rootGrad.angle
       flags |= FLAG_HAS_BG
     }
-    else if (bgRaw && !String(bgRaw).includes('gradient')) {
+    else if (bgRaw && !String(bgRaw).toLowerCase().includes('gradient')) {
       const bgVal = String(bgRaw).trim().toLowerCase() === 'currentcolor'
         ? fgColor
         : bgRaw
@@ -307,7 +331,7 @@ export function compileTreeToIR({
         flags |= FLAG_HAS_BG
     }
 
-    const border = parseBorder(style, fgColor)
+    const border = parseBorder(style, fgColor, ctxW)
     if (border.width > 0 && border.rgba >>> 24 > 0)
       flags |= FLAG_HAS_BORDER
 
@@ -334,7 +358,7 @@ export function compileTreeToIR({
     const baseOff = rootGrad ? rootGradAngle : 0
 
     if (kind === NODE_TEXT) {
-      fontSlot = resolveNodeFont(style, item.inheritedFont)
+      fontSlot = resolveNodeFont(style, item.inheritedFont, fontSizeCtx)
       const slotName = props.slot ?? (props.name && el.children.length === 0
         ? props.name
         : null)
@@ -389,16 +413,30 @@ export function compileTreeToIR({
       ? rawMaxH + extraH
       : 0
     // Match CSS wrapping behavior: unconstrained text or flex-wrap rows inside
-    // a column parent with known inner width wrap to parentW instead of overflowing.
+    // a parent with known inner width wrap to parentW instead of overflowing.
     if (
       (kind === NODE_TEXT || (kind === NODE_BOX && isRow && (flags & FLAG_FLEX_WRAP) !== 0))
       && nodeW === 0
       && maxW === 0
       && item.parentW > 0
-      && item.parentIsCol
     ) {
       maxW = Math.round(item.parentW)
     }
+
+    const effOuterW = nodeW > 0
+      ? nodeW
+      : (maxW > 0
+          ? (item.parentW > 0
+              ? Math.min(maxW, item.parentW)
+              : maxW)
+          : item.parentW)
+    const effOuterH = nodeH > 0
+      ? nodeH
+      : (maxH > 0
+          ? (item.parentH > 0
+              ? Math.min(maxH, item.parentH)
+              : maxH)
+          : item.parentH)
 
     let firstChild = NONE_U16
     let childCount = 0
@@ -406,9 +444,7 @@ export function compileTreeToIR({
       const rawElemKids = (el.children ?? []).filter(
         (c): c is ElementNode => c != null && typeof c === 'object',
       )
-      const marginRefSize = nodeW > 0
-        ? nodeW - pad.left - pad.right
-        : item.parentW - pad.left - pad.right
+      const marginRefSize = Math.max(0, effOuterW - pad.left - pad.right)
       const kidMargins = rawElemKids.map((kid) => {
         const ks = kid.props?.style ?? {}
         if (String(ks.position ?? '').toLowerCase() === 'absolute')
@@ -417,6 +453,8 @@ export function compileTreeToIR({
           canvasW: width,
           canvasH: height,
           refSize: marginRefSize,
+          fontSize: nodeFontSize,
+          rootFontSize: 16,
         })
       })
       const elemKids = rawElemKids.map((kid, idx): ElementNode => {
@@ -463,17 +501,14 @@ export function compileTreeToIR({
       if (elemKids.length > 0) {
         firstChild = queue.length
         childCount = elemKids.length
-        const innerW = (nodeW > 0
-          ? nodeW
-          : item.parentW) - pad.left - pad.right
-        const innerH = (nodeH > 0
-          ? nodeH
-          : item.parentH) - pad.top - pad.bottom
+        const innerW = Math.max(0, effOuterW - pad.left - pad.right)
+        const innerH = Math.max(0, effOuterH - pad.top - pad.bottom)
         // In a non-wrapping row, give flexGrow children the remaining width
         // after subtracting explicit-width siblings & gaps so they never push siblings off-screen.
         let growKidW = 0
         let growKidRem = 0
         let lastGrowIdx = -1
+        let rowNonGrowWrapW = innerW
         if (isRow && !(flags & FLAG_FLEX_WRAP)) {
           let fixedSum = 0
           let growSum = 0
@@ -487,25 +522,20 @@ export function compileTreeToIR({
             flowCount++
             const m = kidMargins[i]!
             const kg = Number(ks.flexGrow ?? 0)
-            const rawKw = Math.round(
-              parsePx(ks.width ?? kid.props?.width, 0, {
-                canvasW: width,
-                canvasH: height,
-                refSize: innerW,
-              }),
-            )
-            const rawKMaxW = Math.round(
-              parsePx(ks.maxWidth ?? kid.props?.maxWidth, 0, {
-                canvasW: width,
-                canvasH: height,
-                refSize: innerW,
-              }),
-            )
+            const kidCtx: PxContext = {
+              canvasW: width,
+              canvasH: height,
+              refSize: innerW,
+              fontSize: nodeFontSize,
+              rootFontSize: 16,
+            }
+            const rawKw = Math.round(parsePx(ks.width ?? kid.props?.width, 0, kidCtx))
+            const rawKMaxW = Math.round(parsePx(ks.maxWidth ?? kid.props?.maxWidth, 0, kidCtx))
             const kidIsContentBox = String(ks.boxSizing ?? 'border-box').trim().toLowerCase() === 'content-box'
             let extraKW = 0
             if (kidIsContentBox) {
-              const kp = parsePadding(ks, { canvasW: width, canvasH: height, refSize: innerW })
-              const kb = parseBorder(ks, fgColor)
+              const kp = parsePadding(ks, kidCtx)
+              const kb = parseBorder(ks, fgColor, kidCtx)
               extraKW = kp.left + kp.right + kb.width * 2
             }
             const kw = rawKw > 0
@@ -533,6 +563,7 @@ export function compileTreeToIR({
           const gaps = flowCount > 1
             ? gapMain * (flowCount - 1)
             : 0
+          rowNonGrowWrapW = Math.max(0, innerW - fixedSum - gaps)
           if (growSum > 0) {
             // Water-fill explicit maxWidth caps so synthetic maxWidth on unconstrained
             // growing siblings never clips space redistributed from capped siblings.
@@ -572,7 +603,9 @@ export function compileTreeToIR({
             ? growKidW * kg + (i === lastGrowIdx
               ? growKidRem
               : 0)
-            : Math.max(0, innerW)
+            : (isRow && !(flags & FLAG_FLEX_WRAP)
+                ? rowNonGrowWrapW
+                : innerW)
           if (growKidW > 0 && kg > 0 && !ks.maxWidth && !ks.width) {
             kid.props = {
               ...kid.props,
@@ -586,6 +619,7 @@ export function compileTreeToIR({
             inheritedFont: style.fontFamily
               ? String(style.fontFamily).trim()
               : item.inheritedFont,
+            inheritedFontSize: nodeFontSize,
             parentW: Math.max(0, kidParentW),
             parentH: Math.max(0, innerH),
             parentIsCol: !isRow,
@@ -596,7 +630,31 @@ export function compileTreeToIR({
     }
 
     const effFgRgba = effFgRgbaOverride ?? parseColorRgba(fgColor)
-    const effRadius = Math.max(0, Math.min(255, Math.round(parsePx(style.borderRadius, 0))))
+    const rawRadius = style.borderRadius != null
+      ? String(style.borderRadius).trim()
+      : ''
+    let effRadiusPx = 0
+    if (rawRadius) {
+      if (rawRadius.endsWith('%')) {
+        const pct = Number.parseFloat(rawRadius)
+        if (Number.isFinite(pct) && pct > 0) {
+          if (nodeW > 0 && nodeH > 0) {
+            effRadiusPx = (pct / 100) * Math.min(nodeW, nodeH)
+          }
+          else if (pct >= 50) {
+            // Auto-sized pills/circles: Blood clamps u8 radius to min(w, h) / 2.
+            effRadiusPx = 255
+          }
+          else if (nodeW > 0 || nodeH > 0) {
+            effRadiusPx = (pct / 100) * Math.max(nodeW, nodeH)
+          }
+        }
+      }
+      else {
+        effRadiusPx = parsePx(style.borderRadius, 0, ctxW)
+      }
+    }
+    const effRadius = Math.max(0, Math.min(255, Math.round(effRadiusPx)))
 
     nodes[ni] = {
       kind,

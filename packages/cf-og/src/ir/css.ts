@@ -181,12 +181,22 @@ export function parseColorRgba(input: string | number | number[] | null | undefi
   }
   if (s.startsWith('#')) {
     const h = s.slice(1)
+    if (!/^[0-9a-f]+$/.test(h))
+      throw new Error(`Unsupported color value: "${input}"`)
     if (h.length === 3) {
       return packRgba(
         Number.parseInt(h[0]! + h[0]!, 16),
         Number.parseInt(h[1]! + h[1]!, 16),
         Number.parseInt(h[2]! + h[2]!, 16),
         255,
+      )
+    }
+    if (h.length === 4) {
+      return packRgba(
+        Number.parseInt(h[0]! + h[0]!, 16),
+        Number.parseInt(h[1]! + h[1]!, 16),
+        Number.parseInt(h[2]! + h[2]!, 16),
+        Number.parseInt(h[3]! + h[3]!, 16),
       )
     }
     if (h.length === 6) {
@@ -208,28 +218,72 @@ export function parseColorRgba(input: string | number | number[] | null | undefi
   }
   const m = s.match(/^rgba?\(([^)]+)\)$/)
   if (m) {
-    const parts = m[1]!.split(/[,\s/]+/).filter(Boolean).map(Number)
-    const r = parts[0] ?? 0
-    const g = parts[1] ?? 0
-    const b = parts[2] ?? 0
-    const a = parts[3] === undefined
+    const rawParts = m[1]!.trim().split(/[,\s/]+/).filter(Boolean)
+    if (rawParts.length < 3)
+      throw new Error(`Unsupported color value: "${input}"`)
+    const parseChannel = (tok: string): number => {
+      if (tok.endsWith('%')) {
+        const n = Number.parseFloat(tok.slice(0, -1))
+        if (!Number.isFinite(n))
+          throw new TypeError(`Unsupported color value: "${input}"`)
+        return (n / 100) * 255
+      }
+      const n = Number(tok)
+      if (!Number.isFinite(n))
+        throw new TypeError(`Unsupported color value: "${input}"`)
+      return n
+    }
+    const parseAlpha = (tok: string): number => {
+      const val = tok.endsWith('%')
+        ? Number.parseFloat(tok.slice(0, -1)) / 100
+        : Number(tok)
+      if (!Number.isFinite(val))
+        throw new TypeError(`Unsupported color value: "${input}"`)
+      return Math.max(0, Math.min(1, val)) * 255
+    }
+    const r = parseChannel(rawParts[0]!)
+    const g = parseChannel(rawParts[1]!)
+    const b = parseChannel(rawParts[2]!)
+    const a = rawParts[3] === undefined
       ? 255
-      : Math.round(parts[3] * (parts[3] <= 1
-          ? 255
-          : 1))
+      : Math.round(parseAlpha(rawParts[3]!))
     return packRgba(r, g, b, a)
   }
   throw new Error(`Unsupported color value: "${input}"`)
 }
 
-export function parseLinearGradient(val: unknown): LinearGradient | null {
+function extractLinearGradientBody(s: string): string | null {
+  const re = /linear-gradient\(/gi
+  for (let m = re.exec(s); m !== null; m = re.exec(s)) {
+    const prev = m.index > 0
+      ? s[m.index - 1]!
+      : ''
+    if (/[\w-]/.test(prev))
+      continue
+    const openIdx = m.index + m[0].length
+    let depth = 1
+    for (let i = openIdx; i < s.length; i++) {
+      const ch = s[i]
+      if (ch === '(') {
+        depth++
+      }
+      else if (ch === ')') {
+        depth--
+        if (depth === 0)
+          return s.slice(openIdx, i)
+      }
+    }
+    return null
+  }
+  return null
+}
+
+export function parseLinearGradient(val: unknown, currentColor?: string): LinearGradient | null {
   if (!val)
     return null
-  const s = String(val).trim()
-  const m = s.match(/linear-gradient\(([\s\S]+)\)/i)
-  if (!m)
+  const body = extractLinearGradientBody(String(val).trim())
+  if (body == null)
     return null
-  const body = m[1]!
   // Split top-level commas (preserve rgba(...))
   const parts: string[] = []
   let depth = 0
@@ -254,8 +308,18 @@ export function parseLinearGradient(val: unknown): LinearGradient | null {
   let angle = 180
   let colorStartIdx = 0
   const first = parts[0]!.toLowerCase()
-  if (first.endsWith('deg')) {
-    angle = Math.round(Number.parseFloat(first))
+  const angleMatch = first.match(/^(-?[0-9.]+)(deg|turn|rad|grad)$/)
+  if (angleMatch) {
+    const n = Number.parseFloat(angleMatch[1]!)
+    const unit = angleMatch[2]!
+    if (unit === 'deg')
+      angle = Math.round(n)
+    else if (unit === 'turn')
+      angle = Math.round(n * 360)
+    else if (unit === 'rad')
+      angle = Math.round((n * 180) / Math.PI)
+    else if (unit === 'grad')
+      angle = Math.round(n * 0.9)
     colorStartIdx = 1
   }
   else if (first.startsWith('to ')) {
@@ -281,11 +345,18 @@ export function parseLinearGradient(val: unknown): LinearGradient | null {
   const colorParts = parts.slice(colorStartIdx)
   if (colorParts.length < 2)
     return null
-  const stripStop = (c: string): string => c.replace(/\s+[0-9.]+(%|px)\s*$/i, '').trim()
+  const stripStop = (c: string): string =>
+    c.replace(/(?:\s+-?[0-9.]+(?:%|px|em|rem)){1,2}\s*$/i, '').trim()
+  const resolveStop = (raw: string): number => {
+    const c = stripStop(raw)
+    if (c.toLowerCase() === 'currentcolor')
+      return parseColorRgba(currentColor ?? '#000')
+    return parseColorRgba(c)
+  }
   return {
     angle,
-    c0: parseColorRgba(stripStop(colorParts[0]!)),
-    c1: parseColorRgba(stripStop(colorParts[colorParts.length - 1]!)),
+    c0: resolveStop(colorParts[0]!),
+    c1: resolveStop(colorParts[colorParts.length - 1]!),
   }
 }
 
@@ -297,6 +368,18 @@ export function parsePx(val: unknown, fallback = 0, ctx: PxContext | null = null
   const s = String(val).trim().toLowerCase()
   if (!s)
     return fallback
+  if (s.endsWith('rem')) {
+    const n = Number.parseFloat(s)
+    return Number.isFinite(n)
+      ? n * (ctx?.rootFontSize ?? 16)
+      : fallback
+  }
+  if (s.endsWith('em')) {
+    const n = Number.parseFloat(s)
+    return Number.isFinite(n)
+      ? n * (ctx?.fontSize ?? ctx?.rootFontSize ?? 16)
+      : fallback
+  }
   if (ctx) {
     if (s.endsWith('vw')) {
       const n = Number.parseFloat(s)
@@ -429,14 +512,18 @@ const BORDER_STYLES = new Set([
   'outset',
 ])
 
-export function parseBorder(style: StyleSpec = {}, currentColor?: string): { width: number, rgba: number } {
+export function parseBorder(
+  style: StyleSpec = {},
+  currentColor?: string,
+  ctx: PxContext | null = null,
+): { width: number, rgba: number } {
   let width = 0
   let color: string | null = style.borderColor ?? null
   if (style.border != null) {
     const s = String(style.border).trim()
-    const wm = s.match(/([0-9.]+)px/i)
+    const wm = s.match(/([0-9.]+(?:px|em|rem|vw|vh))/i)
     if (wm)
-      width = Number.parseFloat(wm[1]!)
+      width = parsePx(wm[1]!, 0, ctx)
     if (!color) {
       const fnMatch = s.match(/rgba?\([^)]+\)|#[0-9a-f]{3,8}/i)
       if (fnMatch) {
@@ -445,7 +532,7 @@ export function parseBorder(style: StyleSpec = {}, currentColor?: string): { wid
       else {
         for (const tok of s.split(/\s+/)) {
           const low = tok.toLowerCase()
-          if (BORDER_STYLES.has(low) || /^-?[0-9.]+(?:px|em|rem|%)?$/.test(low))
+          if (BORDER_STYLES.has(low) || /^-?[0-9.]+(?:px|em|rem|vw|vh|%)?$/.test(low))
             continue
           if (low === 'currentcolor' || low === 'transparent' || low in NAMED_COLORS) {
             color = tok
@@ -456,7 +543,7 @@ export function parseBorder(style: StyleSpec = {}, currentColor?: string): { wid
     }
   }
   if (style.borderWidth != null)
-    width = parsePx(style.borderWidth, width)
+    width = parsePx(style.borderWidth, width, ctx)
   const resolvedColor = color && color.trim().toLowerCase() === 'currentcolor'
     ? (currentColor ?? null)
     : color
@@ -508,14 +595,64 @@ export function parseInlineStyle(styleStr: string): StyleSpec {
   const style: StyleSpec = {}
   if (!styleStr)
     return style
-  for (const decl of String(styleStr).split(';')) {
+  const src = String(styleStr)
+  let cleaned = ''
+  let quote: string | null = null
+  let parenDepth = 0
+  const flush = (decl: string): void => {
     const idx = decl.indexOf(':')
     if (idx < 0)
-      continue
+      return
     const key = camelCaseCss(decl.slice(0, idx))
-    const val = decl.slice(idx + 1).trim()
+    const val = decl.slice(idx + 1).replace(/\s*!important\s*$/i, '').trim()
     if (key)
       style[key] = val
   }
+
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]!
+    if (quote) {
+      cleaned += ch
+      if (ch === '\\' && i + 1 < src.length) {
+        cleaned += src[++i]!
+      }
+      else if (ch === quote) {
+        quote = null
+      }
+      continue
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2)
+      if (end < 0)
+        break
+      i = end + 1
+      cleaned += ' '
+      continue
+    }
+    if (ch === '"' || ch === '\'') {
+      quote = ch
+      cleaned += ch
+      continue
+    }
+    if (ch === '(') {
+      parenDepth++
+      cleaned += ch
+      continue
+    }
+    if (ch === ')') {
+      if (parenDepth > 0)
+        parenDepth--
+      cleaned += ch
+      continue
+    }
+    if (ch === ';' && parenDepth === 0) {
+      flush(cleaned)
+      cleaned = ''
+      continue
+    }
+    cleaned += ch
+  }
+  if (cleaned)
+    flush(cleaned)
   return style
 }

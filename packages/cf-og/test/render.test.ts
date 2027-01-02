@@ -605,4 +605,38 @@ describe('imageResponse & Wasm renderer', () => {
     }
     expect(rightHalfBright).toBeGreaterThan(20)
   })
+
+  it('wraps long text inside a default row box instead of overflowing the right edge', () => {
+    const htmlRenderer = createHtmlRenderer({
+      wasm: wasmModule,
+      atlas,
+      meta,
+      maxWidth: 400,
+      maxHeight: 240,
+    })
+
+    const res = htmlRenderer.render(
+      `<div style="width:320px;height:200px;padding:32px;background:#0f172a;">
+        <p style="font-family:jakarta;font-size:25px;color:#f8fafc;">This long sentence must wrap inside the padded default row box</p>
+      </div>`,
+      { width: 320, height: 200 },
+    )
+    const { width, height, pixels } = decodeRgbPng(res.png)
+    let rightPaddingSpill = 0
+    let secondLineBright = 0
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 3
+        const isBright = pixels[i]! > 200 && pixels[i + 1]! > 200 && pixels[i + 2]! > 200
+        if (!isBright)
+          continue
+        if (x >= width - 32)
+          rightPaddingSpill++
+        if (y >= 72)
+          secondLineBright++
+      }
+    }
+    expect(rightPaddingSpill).toBe(0)
+    expect(secondLineBright).toBeGreaterThan(20)
+  })
 })

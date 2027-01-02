@@ -585,4 +585,132 @@ describe('hTML template parsing', () => {
     expect(maxWOf('b')).toBe(33)
     expect(maxWOf('c')).toBe(34)
   })
+
+  it('resolves border-radius %, em/rem fontSize and borderWidth, and shorthand em/rem borders', () => {
+    expect(parsePx('2rem')).toBe(32)
+    expect(parsePx('1.5em', 0, {
+      canvasW: 1200,
+      canvasH: 630,
+      fontSize: 20,
+      rootFontSize: 16,
+    })).toBe(30)
+    expect(parseBorder({ border: '0.125rem solid #fff' }, undefined, { canvasW: 1200, canvasH: 630, rootFontSize: 16 })).toEqual({
+      width: 2,
+      rgba: 0xFFFFFFFF,
+    })
+
+    const catalog = [
+      {
+        font: 'sans',
+        size: 16,
+        weight: 400,
+        lineHeight: 20,
+      },
+      {
+        font: 'sans',
+        size: 32,
+        weight: 400,
+        lineHeight: 40,
+      },
+    ]
+    const tree = parseTemplateHtml(`
+      <div style="display:flex;width:400px;height:300px;font-size:20px;">
+        <div id="avatar" style="width:200px;height:200px;border-radius:50%;border-width:0.25rem;border-color:#fff;"></div>
+        <div id="pill" style="border-radius:50%;border:0.125rem solid #fff;"></div>
+        <p id="remText" style="font-family:sans;font-size:2rem;">Hi</p>
+      </div>
+    `)
+    const ir = compileTreeToIR({
+      tree,
+      width: 400,
+      height: 300,
+      fontCatalog: catalog,
+    })
+    const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
+    const off = (id: string) => 32 + ir.nodeIndexByName[id]! * 64
+    expect(dv.getUint8(off('avatar') + 35)).toBe(100) // 50% of 200x200
+    expect(dv.getUint8(off('avatar') + 34)).toBe(4) // 0.25rem @ 16px
+    expect(dv.getUint8(off('pill') + 35)).toBe(255) // auto-sized 50% pill clamped in Wasm to min(w,h)/2
+    expect(dv.getUint8(off('pill') + 34)).toBe(2) // 0.125rem @ 16px
+    expect(dv.getUint16(off('remText') + 14, true)).toBe(1) // 2rem = 32px slot
+  })
+
+  it('uses maxWidth/maxHeight for innerW/innerH and auto-wraps text inside default row boxes', () => {
+    const tree = parseTemplateHtml(`
+      <div style="width:800px;height:400px;padding:64px;">
+        <p id="rowText">Long text inside default row box</p>
+      </div>
+    `)
+    const ir = compileTreeToIR({ tree, width: 800, height: 400 })
+    const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
+    const rowTextOff = 32 + ir.nodeIndexByName.rowText! * 64
+    expect(dv.getInt16(rowTextOff + 24, true)).toBe(672) // 800 - 128
+
+    const maxTree = parseTemplateHtml(`
+      <div style="display:flex;flex-direction:column;width:800px;height:400px;">
+        <div style="display:flex;flex-direction:column;max-width:300px;max-height:120px;padding:20px;">
+          <p id="insideMax">Wrapped to maxWidth</p>
+          <div id="pctHeight" style="height:50%;"></div>
+        </div>
+      </div>
+    `)
+    const maxIr = compileTreeToIR({ tree: maxTree, width: 800, height: 400 })
+    const mdv = new DataView(maxIr.manifest.buffer, maxIr.manifest.byteOffset, maxIr.manifest.byteLength)
+    expect(mdv.getInt16(32 + maxIr.nodeIndexByName.insideMax! * 64 + 24, true)).toBe(260) // 300 - 40
+    expect(mdv.getInt16(32 + maxIr.nodeIndexByName.pctHeight! * 64 + 22, true)).toBe(40) // 50% of (120 - 40)
+  })
+
+  it('handles #RGBA, invalid hex, rgb/rgba percentages, alpha clamping, and uppercase LINEAR-GRADIENT', () => {
+    expect(parseColorRgba('#f008')).toBe(0x880000FF)
+    expect(() => parseColorRgba('#ggg')).toThrow(/Unsupported color value/)
+    expect(() => parseColorRgba('#12z456')).toThrow(/Unsupported color value/)
+    expect(parseColorRgba('rgb(100%, 0%, 50%)')).toBe(0xFF8000FF)
+    expect(parseColorRgba('rgba(255 0 0 / 50%)')).toBe(0x800000FF)
+    expect(parseColorRgba('rgba(255, 0, 0, 1.5)')).toBe(0xFF0000FF)
+    expect(parseColorRgba('rgba(255, 0, 0, -0.5)')).toBe(0x000000FF)
+
+    // Uppercase LINEAR-GRADIENT on non-root box must not throw inside emit.ts
+    const tree = parseTemplateHtml(`
+      <div style="width:400px;height:200px;">
+        <div style="width:100px;height:50px;background:LINEAR-GRADIENT(90deg, #000, #fff);"></div>
+      </div>
+    `)
+    expect(() => compileTreeToIR({ tree, width: 400, height: 200 })).not.toThrow()
+  })
+
+  it('handles layered gradients, turn/rad/grad angles, double-position stops, currentColor, and robust inline styles', () => {
+    const layered = parseLinearGradient('linear-gradient(0.5turn, currentColor 0% 25%, #000 75% 100%), radial-gradient(#111, #222)', '#ff0000')
+    expect(layered).toEqual({
+      angle: 180,
+      c0: parseColorRgba('#ff0000'),
+      c1: parseColorRgba('#000'),
+    })
+    expect(parseLinearGradient('linear-gradient(1.5707963rad, #000, #fff)')?.angle).toBe(90)
+    expect(parseLinearGradient('linear-gradient(200grad, #000, #fff)')?.angle).toBe(180)
+    expect(parseLinearGradient('repeating-linear-gradient(90deg, #000, #fff)')).toBeNull()
+
+    // Root text-only div with currentColor gradient must not crash parseTemplateHtml
+    const rootGradTree = parseTemplateHtml(
+      '<div style="width:100vw;height:100vh;color:#ff0000;background:linear-gradient(90deg, currentColor, #0000ff);">Hi</div>',
+    )
+    expect(rootGradTree.type).toBe('box')
+    const rootGradIr = compileTreeToIR({
+      tree: rootGradTree,
+      width: 200,
+      height: 100,
+      solidBg: true,
+    })
+    const gdv = new DataView(rootGradIr.manifest.buffer, rootGradIr.manifest.byteOffset, rootGradIr.manifest.byteLength)
+    expect(gdv.getUint32(32 + 40, true)).toBe(parseColorRgba('#ff0000'))
+    expect(gdv.getUint32(32 + 36, true)).toBe(parseColorRgba('#0000ff'))
+
+    expect(parseInlineStyle(
+      '/* leading comment */ color: #fff !important; font-family: "Foo; Bar", sans-serif; /* mid */ background-image: url("data:image/svg+xml;utf8,<svg/>") !IMPORTANT; width: 100px /* trailing */;',
+    )).toEqual({
+      color: '#fff',
+      fontFamily: '"Foo; Bar", sans-serif',
+      backgroundImage: 'url("data:image/svg+xml;utf8,<svg/>")',
+      width: '100px',
+    })
+  })
 })
