@@ -82,7 +82,6 @@ function pickBestFontSlot(
 export interface FontMatchResult {
   index: number
   matchedFamily: boolean
-  matchedCandidate: string | null
   requestedSize: number
 }
 
@@ -102,7 +101,6 @@ export function matchPrebakedFont(
     return {
       index: 0,
       matchedFamily: false,
-      matchedCandidate: null,
       requestedSize: reqSize,
     }
   }
@@ -120,7 +118,6 @@ export function matchPrebakedFont(
         return {
           index: pickBestFontSlot(fontCatalog, genericMatches, reqSize, reqWeight),
           matchedFamily: true,
-          matchedCandidate: rawCand,
           requestedSize: reqSize,
         }
       }
@@ -144,7 +141,6 @@ export function matchPrebakedFont(
       return {
         index: pickBestFontSlot(fontCatalog, famMatches, reqSize, reqWeight),
         matchedFamily: true,
-        matchedCandidate: rawCand,
         requestedSize: reqSize,
       }
     }
@@ -154,7 +150,6 @@ export function matchPrebakedFont(
   return {
     index: pickBestFontSlot(fontCatalog, allIndices, reqSize, reqWeight),
     matchedFamily: candidates.length === 0,
-    matchedCandidate: null,
     requestedSize: reqSize,
   }
 }

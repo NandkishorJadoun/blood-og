@@ -6,7 +6,7 @@ namespace cf_og
 //   - Caller allocates `raw` (W * H * 3 RGB), `band_buf` (band_h * (1 + W * 3)),
 //     `out` (256 KB initial PNG buffer; returns 0xFFFFFFFF if a PNG overflows it),
 //     `crc_table` (256 u32), `hash` (8192 u32),
-//     and `scratch` (layout + style + dirty band flags + slot index table)
+//     and `scratch` (layout + dirty band flags + slot index table)
 //     once per isolate via `blood_alloc`.
 //   - Immutable `template.bin` ("BOGT", optional) and `atlas.bin` ("BOGA" v2) are
 //     loaded into linear memory once per isolate; `BOGF` v2 IR is compiled per request.
@@ -63,14 +63,6 @@ fn lay_get(scratch: [u32], ni: u64, field: u64) -> i64 {
 
 fn lay_set(mut scratch: [u32], ni: u64, field: u64, val: i64) {
     scratch[ni * LAY_STRIDE + field] = val.to_u32()
-}
-
-fn sty_get(scratch: [u32], sty_base: u64, ni: u64, field: u64) -> u32 {
-    scratch[sty_base + ni * STY_STRIDE + field]
-}
-
-fn sty_set(mut scratch: [u32], sty_base: u64, ni: u64, field: u64, val: u32) {
-    scratch[sty_base + ni * STY_STRIDE + field] = val
 }
 
 // Get text slice from the manifest static string table (returns (0, 0) if absent).
@@ -374,8 +366,7 @@ pub fn og_render(
     let p_slot_count = rd_u16_le(payload, 6).to_u64()
 
     // Check buffer capacities
-    let sty_base = node_count * LAY_STRIDE
-    let dirty_base = sty_base + node_count * STY_STRIDE
+    let dirty_base = node_count * LAY_STRIDE
     let slt_base = dirty_base + band_count
     let needed_scratch = slt_base + slot_count * SLT_STRIDE
     if raw.len() < raw_len || band_buf.len() < band_h * row_stride
@@ -439,15 +430,9 @@ pub fn og_render(
         continue(si + 1, d_end)
     }
 
-    // Initialize node styles from manifest defaults
+    // Initialize node layout from manifest defaults
     for ni in 0u64..node_count {
         let no = node_off(nodes_base, ni)
-        sty_set(mut scratch, sty_base, ni, 0, rd_u32_le(manifest, no + 40)) // fg
-        sty_set(mut scratch, sty_base, ni, 1, rd_u32_le(manifest, no + 44)) // bg
-        // pack opacity (low 8 bits) | visible=1 (bit 8)
-        let op = manifest[no + 39].to_u32()
-        sty_set(mut scratch, sty_base, ni, 2, op | 0x100u32)
-        sty_set(mut scratch, sty_base, ni, 3, manifest[no + 64].to_u32()) // sprite_idx
         lay_set(mut scratch, ni, 0, rd_i16_le(manifest, no + 16))
         lay_set(mut scratch, ni, 1, rd_i16_le(manifest, no + 18))
         lay_set(mut scratch, ni, 2, rd_i16_le(manifest, no + 20))
@@ -469,8 +454,6 @@ pub fn og_render(
         let no = node_off(nodes_base, ni)
         let kind = manifest[no]
         let flags = manifest[no + 1]
-        let op_vis = sty_get(scratch, sty_base, ni, 2)
-        let ovr_vis = (op_vis & 0x100u32) != 0u32
         let hide_empty = (flags & FLAG_HIDE_IF_EMPTY) != 0u8
         let upper = (flags & FLAG_UPPERCASE) != 0u8
         let max_lines = manifest[no + 3].to_u64()
@@ -493,11 +476,7 @@ pub fn og_render(
             -1
         }
 
-        if !ovr_vis {
-            lay_set(mut scratch, ni, 2, 0)
-            lay_set(mut scratch, ni, 3, 0)
-            lay_set(mut scratch, ni, 4, 0)
-        } else if kind == NODE_TEXT {
+        if kind == NODE_TEXT {
             let (s_off, s_end) = resolve_text_source(manifest, no, str_table_off)
             if hide_empty && s_end <= s_off {
                 lay_set(mut scratch, ni, 2, 0)
@@ -521,7 +500,7 @@ pub fn og_render(
         } else if kind == NODE_IMAGE {
             let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
             let valid_slot = slot_idx != NONE_U16 && slot_idx < slot_count
-            let spr_idx = sty_get(scratch, sty_base, ni, 3).to_u64()
+            let spr_idx = manifest[no + 64].to_u64()
             let mut_ok = if valid_slot {
                 let sk = scratch[slt_base + slot_idx * SLT_STRIDE]
                 let sl = scratch[slt_base + slot_idx * SLT_STRIDE + 2].to_u64()
@@ -656,7 +635,7 @@ pub fn og_render(
                 }
             }
 
-            let has_paint = ((flags & FLAG_HAS_BG) != 0u8 && rgba_a(sty_get(scratch, sty_base, ni, 1)) > 0)
+            let has_paint = ((flags & FLAG_HAS_BG) != 0u8 && rgba_a(rd_u32_le(manifest, no + 44)) > 0)
                 || (bt > 0 || br > 0 || bb > 0 || bl > 0)
             if hide_empty && vis_kids == 0 && !has_paint {
                 lay_set(mut scratch, ni, 2, 0)
@@ -1036,9 +1015,9 @@ pub fn og_render(
             let no = node_off(nodes_base, ni)
             let kind = manifest[no]
             let flags = manifest[no + 1]
-            let op = (sty_get(scratch, sty_base, ni, 2) & 0xFFu32).to_u64()
+            let op = manifest[no + 39].to_u64()
             let skip_root_bg = !has_tpl && ni == 0 && kind == NODE_BOX
-            let has_bg = !skip_root_bg && (flags & FLAG_HAS_BG) != 0u8 && rgba_a(sty_get(scratch, sty_base, ni, 1)) > 0 && op > 0
+            let has_bg = !skip_root_bg && (flags & FLAG_HAS_BG) != 0u8 && rgba_a(rd_u32_le(manifest, no + 44)) > 0 && op > 0
             let (bt, br, bb, bl) = node_borders(manifest, no)
             let has_b = (bt > 0 || br > 0 || bb > 0 || bl > 0) && op > 0
             let draws = debug || has_bg || has_b || kind != NODE_BOX
@@ -1125,14 +1104,14 @@ pub fn og_render(
             let ls_q8 = rd_i16_le(manifest, no + 66)
             let base_off_cfg = rd_i16_le(manifest, no + 68)
 
-            let fg_rgba = sty_get(scratch, sty_base, ni, 0)
-            let bg_rgba = sty_get(scratch, sty_base, ni, 1)
+            let fg_rgba = rd_u32_le(manifest, no + 40)
+            let bg_rgba = rd_u32_le(manifest, no + 44)
             let bt_rgba = rd_u32_le(manifest, no + 48)
             let br_rgba = rd_u32_le(manifest, no + 52)
             let bb_rgba = rd_u32_le(manifest, no + 56)
             let bl_rgba = rd_u32_le(manifest, no + 60)
-            let opacity = (sty_get(scratch, sty_base, ni, 2) & 0xFFu32).to_u64()
-            let spr_idx = sty_get(scratch, sty_base, ni, 3).to_u64()
+            let opacity = manifest[no + 39].to_u64()
+            let spr_idx = manifest[no + 64].to_u64()
 
             let nx = lay_get(scratch, ni, 0)
             let ny = lay_get(scratch, ni, 1)

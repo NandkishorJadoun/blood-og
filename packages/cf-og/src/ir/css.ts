@@ -151,6 +151,26 @@ const NAMED_COLORS: Record<string, number> = {
   yellowgreen: 0x9ACD32,
 }
 
+function angleToDeg(numStr: string, unit: string | undefined): number {
+  const n = Number.parseFloat(numStr)
+  if (!Number.isFinite(n))
+    return Number.NaN
+  if (unit === 'turn')
+    return n * 360
+  if (unit === 'rad')
+    return (n * 180) / Math.PI
+  if (unit === 'grad')
+    return n * 0.9
+  return n
+}
+
+function assignFour<T>(target: [T, T, T, T], values: [T, T, T, T]): void {
+  target[0] = values[0]
+  target[1] = values[1]
+  target[2] = values[2]
+  target[3] = values[3]
+}
+
 function packRgba(r: number, g: number, b: number, a: number): number {
   return (
     ((Math.max(0, Math.min(255, Math.round(r))) | 0)
@@ -244,7 +264,6 @@ export function parseColorRgba(input: string | number | number[] | null | undefi
     }
     return left
   }
-  const numRe = /^-?(?:\d+(?:\.\d*)?|\.\d+)$/
   const pctOrNumRe = /^-?(?:\d+(?:\.\d*)?|\.\d+)%?$/
   const parseAlpha = (tok: string): number => {
     if (!pctOrNumRe.test(tok))
@@ -264,15 +283,9 @@ export function parseColorRgba(input: string | number | number[] | null | undefi
     const parseChannel = (tok: string): number => {
       if (!pctOrNumRe.test(tok))
         throw new TypeError(`Unsupported color value: "${input}"`)
-      if (tok.endsWith('%')) {
-        const n = Number.parseFloat(tok.slice(0, -1))
-        if (!Number.isFinite(n))
-          throw new TypeError(`Unsupported color value: "${input}"`)
-        return (n / 100) * 255
-      }
-      if (!numRe.test(tok))
-        throw new TypeError(`Unsupported color value: "${input}"`)
-      const n = Number(tok)
+      const n = tok.endsWith('%')
+        ? (Number.parseFloat(tok) / 100) * 255
+        : Number(tok)
       if (!Number.isFinite(n))
         throw new TypeError(`Unsupported color value: "${input}"`)
       return n
@@ -295,16 +308,9 @@ export function parseColorRgba(input: string | number | number[] | null | undefi
     const hueMatch = rawParts[0]!.match(/^(-?(?:\d+(?:\.\d*)?|\.\d+))(deg|turn|rad|grad)?$/)
     if (!hueMatch)
       throw new TypeError(`Unsupported color value: "${input}"`)
-    let hDeg = Number.parseFloat(hueMatch[1]!)
+    const hDeg = angleToDeg(hueMatch[1]!, hueMatch[2])
     if (!Number.isFinite(hDeg))
       throw new TypeError(`Unsupported color value: "${input}"`)
-    const unit = hueMatch[2]
-    if (unit === 'turn')
-      hDeg *= 360
-    else if (unit === 'rad')
-      hDeg = (hDeg * 180) / Math.PI
-    else if (unit === 'grad')
-      hDeg *= 0.9
     const h = ((hDeg % 360) + 360) % 360
     const parsePct = (tok: string): number => {
       if (isComma && !tok.endsWith('%'))
@@ -414,16 +420,9 @@ export function parseLinearGradient(val: unknown, currentColor?: string): Linear
   const first = parts[0]!.toLowerCase()
   const angleMatch = first.match(/^(-?[0-9.]+)(deg|turn|rad|grad)$/)
   if (angleMatch) {
-    const n = Number.parseFloat(angleMatch[1]!)
-    const unit = angleMatch[2]!
-    if (unit === 'deg')
-      angle = Math.round(n)
-    else if (unit === 'turn')
-      angle = Math.round(n * 360)
-    else if (unit === 'rad')
-      angle = Math.round((n * 180) / Math.PI)
-    else if (unit === 'grad')
-      angle = Math.round(n * 0.9)
+    const deg = angleToDeg(angleMatch[1]!, angleMatch[2])
+    if (Number.isFinite(deg))
+      angle = Math.round(deg)
     colorStartIdx = 1
   }
   else if (first.startsWith('to ')) {
@@ -766,12 +765,8 @@ export function parseBorder(
       ? [style.borderWidth]
       : splitCssTokens(String(style.borderWidth).trim()).map(p => parsePx(p, 0, ctx))
     const expanded = expandFourValues(parts)
-    if (expanded) {
-      widths[0] = expanded[0]
-      widths[1] = expanded[1]
-      widths[2] = expanded[2]
-      widths[3] = expanded[3]
-    }
+    if (expanded)
+      assignFour(widths, expanded)
   }
 
   if (style.borderColor != null) {
@@ -779,23 +774,16 @@ export function parseBorder(
       resolveBorderColor(c, currentColor))
     const expanded = expandFourValues(parts)
     if (expanded) {
-      rgbas[0] = expanded[0]
-      rgbas[1] = expanded[1]
-      rgbas[2] = expanded[2]
-      rgbas[3] = expanded[3]
-      hasColor[0] = hasColor[1] = hasColor[2] = hasColor[3] = true
+      assignFour(rgbas, expanded)
+      assignFour(hasColor, [true, true, true, true])
     }
   }
 
   if (style.borderStyle != null) {
     const parts = splitCssTokens(String(style.borderStyle).trim()).map(s => isHiddenBorderStyle(s))
     const expanded = expandFourValues(parts)
-    if (expanded) {
-      hidden[0] = expanded[0]
-      hidden[1] = expanded[1]
-      hidden[2] = expanded[2]
-      hidden[3] = expanded[3]
-    }
+    if (expanded)
+      assignFour(hidden, expanded)
   }
 
   const sides: Array<{

@@ -62,6 +62,21 @@ function assertU16(name: string, val: number): void {
   }
 }
 
+function activeBorderW(side: { width: number, rgba: number }): number {
+  return side.width > 0 && (side.rgba >>> 24) > 0
+    ? side.width
+    : 0
+}
+
+function resolveInheritedColor(raw: unknown, inherited: string): string {
+  const low = raw != null
+    ? String(raw).trim().toLowerCase()
+    : ''
+  return !raw || low === 'currentcolor' || low === 'inherit'
+    ? inherited
+    : String(raw)
+}
+
 const FONT_WEIGHT_KEYWORDS: Record<string, number> = {
   thin: 100,
   hairline: 100,
@@ -319,13 +334,7 @@ export function compileTreeToIR({
       xflags |= XFLAG_ELLIPSIS
     }
 
-    const rawFgColor = style.color
-    const fgLower = rawFgColor != null
-      ? String(rawFgColor).trim().toLowerCase()
-      : ''
-    const fgColor = !rawFgColor || fgLower === 'currentcolor' || fgLower === 'inherit'
-      ? item.inheritedColor
-      : rawFgColor
+    const fgColor = resolveInheritedColor(style.color, item.inheritedColor)
     const bgRaw = style.backgroundColor ?? style.background ?? null
     const rootGrad = ni === 0 && kind === NODE_BOX && solidBg
       ? parseLinearGradient(bgRaw, fgColor)
@@ -350,18 +359,10 @@ export function compileTreeToIR({
     }
 
     const border = parseBorder(style, fgColor, ctxW)
-    const btW = border.top.width > 0 && (border.top.rgba >>> 24) > 0
-      ? border.top.width
-      : 0
-    const brW = border.right.width > 0 && (border.right.rgba >>> 24) > 0
-      ? border.right.width
-      : 0
-    const bbW = border.bottom.width > 0 && (border.bottom.rgba >>> 24) > 0
-      ? border.bottom.width
-      : 0
-    const blW = border.left.width > 0 && (border.left.rgba >>> 24) > 0
-      ? border.left.width
-      : 0
+    const btW = activeBorderW(border.top)
+    const brW = activeBorderW(border.right)
+    const bbW = activeBorderW(border.bottom)
+    const blW = activeBorderW(border.left)
     if (btW > 0 || brW > 0 || bbW > 0 || blW > 0)
       flags |= FLAG_HAS_BORDER
 
@@ -602,13 +603,7 @@ export function compileTreeToIR({
             const kidFontSize = ks.fontSize != null
               ? parsePx(ks.fontSize, nodeFontSize, kidFontSizeCtx)
               : nodeFontSize
-            const rawKidColor = ks.color
-            const kidColorLow = rawKidColor != null
-              ? String(rawKidColor).trim().toLowerCase()
-              : ''
-            const kidColor = !rawKidColor || kidColorLow === 'currentcolor' || kidColorLow === 'inherit'
-              ? fgColor
-              : String(rawKidColor)
+            const kidColor = resolveInheritedColor(ks.color, fgColor)
             const kidCtx: PxContext = {
               canvasW: width,
               canvasH: height,
@@ -623,13 +618,7 @@ export function compileTreeToIR({
             if (kidIsContentBox) {
               const kp = parsePadding(ks, kidCtx)
               const kb = parseBorder(ks, kidColor, kidCtx)
-              const kbl = kb.left.width > 0 && (kb.left.rgba >>> 24) > 0
-                ? kb.left.width
-                : 0
-              const kbr = kb.right.width > 0 && (kb.right.rgba >>> 24) > 0
-                ? kb.right.width
-                : 0
-              extraKW = kp.left + kp.right + kbl + kbr
+              extraKW = kp.left + kp.right + activeBorderW(kb.left) + activeBorderW(kb.right)
             }
             const kw = rawKw > 0
               ? rawKw + extraKW
