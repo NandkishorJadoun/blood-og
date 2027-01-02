@@ -1,0 +1,331 @@
+namespace cf_og
+
+// ---------------------------------------------------------------------------
+// Porter-Duff RGB Truecolor Blending & Drawing Primitives
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn blend_px(mut raw: [u8], off: u64, sr: u64, sg: u64, sb: u64, sa: u64) {
+    if sa == 0 {
+        return
+    }
+    if sa >= 255 {
+        raw[off] = sr.to_u8()
+        raw[off + 1] = sg.to_u8()
+        raw[off + 2] = sb.to_u8()
+        return
+    }
+    let inv = 255 - sa
+    let dr = raw[off].to_u64()
+    let dg = raw[off + 1].to_u64()
+    let db = raw[off + 2].to_u64()
+    raw[off] = (((sr * sa + dr * inv) * 257 + 32768) >> 16).to_u8()
+    raw[off + 1] = (((sg * sa + dg * inv) * 257 + 32768) >> 16).to_u8()
+    raw[off + 2] = (((sb * sa + db * inv) * 257 + 32768) >> 16).to_u8()
+}
+
+@overflow(wrap)
+fn draw_debug_box_rgb(
+    mut raw: [u8],
+    width: i64,
+    height: i64,
+    x0: i64,
+    y0: i64,
+    w: i64,
+    h: i64,
+    color: u32,
+) {
+    if w <= 0 || h <= 0 {
+        return
+    }
+    let r = rgba_r(color)
+    let g = rgba_g(color)
+    let b = rgba_b(color)
+    let a = rgba_a(color)
+    let row_bytes = width.to_u64() * 3
+    let x1 = x0 + w - 1
+    let y1 = y0 + h - 1
+    for x in x0..=x1 {
+        if x >= 0 && x < width {
+            let xo = x.to_u64() * 3
+            if y0 >= 0 && y0 < height {
+                blend_px(mut raw, y0.to_u64() * row_bytes + xo, r, g, b, a)
+            }
+            if y1 >= 0 && y1 < height && y1 != y0 {
+                blend_px(mut raw, y1.to_u64() * row_bytes + xo, r, g, b, a)
+            }
+        }
+    }
+    if y1 > y0 + 1 {
+        for y in (y0 + 1)..y1 {
+            if y >= 0 && y < height {
+                let row = y.to_u64() * row_bytes
+                if x0 >= 0 && x0 < width {
+                    blend_px(mut raw, row + x0.to_u64() * 3, r, g, b, a)
+                }
+                if x1 >= 0 && x1 < width && x1 != x0 {
+                    blend_px(mut raw, row + x1.to_u64() * 3, r, g, b, a)
+                }
+            }
+        }
+    }
+}
+
+// Fast exact SDF anti-aliased rounded rectangle with optional border width.
+@overflow(wrap)
+priv fn draw_rounded_rect_rgb(
+    mut raw: [u8],
+    width: i64,
+    height: i64,
+    x0: i64,
+    y0: i64,
+    w: i64,
+    h: i64,
+    radius_in: i64,
+    border_w_in: i64,
+    fill_rgba: u32,
+    border_rgba: u32,
+    opacity: u64,
+    has_fill: bool,
+    has_border: bool,
+) {
+    if w <= 0 || h <= 0 || opacity == 0 {
+        return
+    }
+    let fr = rgba_r(fill_rgba)
+    let fg = rgba_g(fill_rgba)
+    let fb = rgba_b(fill_rgba)
+    let fa = mul255(rgba_a(fill_rgba), opacity)
+    let br = rgba_r(border_rgba)
+    let bg = rgba_g(border_rgba)
+    let bb = rgba_b(border_rgba)
+    let ba = mul255(rgba_a(border_rgba), opacity)
+
+    let do_fill = has_fill && fa > 0
+    let bw = if has_border && ba > 0 && border_w_in > 0 { border_w_in } else { 0 }
+    if !do_fill && bw == 0 {
+        return
+    }
+
+    let max_r = (if w < h { w } else { h }) / 2
+    let radius = if radius_in > max_r { max_r } else if radius_in < 0 { 0 } else { radius_in }
+    let row_bytes = width.to_u64() * 3
+
+    let x1 = x0 + w
+    let y1 = y0 + h
+    let cy0 = if y0 < 0 { 0 } else { y0 }
+    let cy1 = if y1 > height { height } else { y1 }
+    let cx0 = if x0 < 0 { 0 } else { x0 }
+    let cx1 = if x1 > width { width } else { x1 }
+
+    // Pure axis-aligned fast path when radius == 0
+    if radius == 0 {
+        for y in cy0..cy1 {
+            let row = y.to_u64() * row_bytes
+            let in_y_border = bw > 0 && (y - y0 < bw || y1 - 1 - y < bw)
+            if in_y_border {
+                for x in cx0..cx1 {
+                    blend_px(mut raw, row + x.to_u64() * 3, br, bg, bb, ba)
+                }
+            } else {
+                for x in cx0..cx1 {
+                    let is_b = bw > 0 && (x - x0 < bw || x1 - 1 - x < bw)
+                    if is_b {
+                        blend_px(mut raw, row + x.to_u64() * 3, br, bg, bb, ba)
+                    } else if do_fill {
+                        blend_px(mut raw, row + x.to_u64() * 3, fr, fg, fb, fa)
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    let r_outer = radius * 256
+    let outer_hi = (r_outer + 128) * (r_outer + 128)
+    let outer_lo = (r_outer - 128) * (r_outer - 128)
+    let outer_span = outer_hi - outer_lo
+
+    let r_inner = (radius - bw) * 256
+    let inner_hi = if r_inner > 0 { (r_inner + 128) * (r_inner + 128) } else { 0 }
+    let inner_lo = if r_inner > 128 { (r_inner - 128) * (r_inner - 128) } else { 0 }
+    let inner_span = inner_hi - inner_lo
+
+    for y in cy0..cy1 {
+        let row = y.to_u64() * row_bytes
+        let dy_top = y0 + radius - 1 - y
+        let dy_bot = y - (y1 - radius)
+        let dy = if dy_top > 0 { dy_top } else if dy_bot > 0 { dy_bot } else { 0 }
+
+        if dy == 0 {
+            // Flat horizontal middle rows (fast path!)
+            for x in cx0..cx1 {
+                let is_b = bw > 0 && (x - x0 < bw || x1 - 1 - x < bw)
+                if is_b {
+                    blend_px(mut raw, row + x.to_u64() * 3, br, bg, bb, ba)
+                } else if do_fill {
+                    blend_px(mut raw, row + x.to_u64() * 3, fr, fg, fb, fa)
+                }
+            }
+        } else {
+            let dy_f = dy * 256
+            let dy2 = dy_f * dy_f
+            let in_flat_border_y = bw > 0 && (y - y0 < bw || y1 - 1 - y < bw)
+            for x in cx0..cx1 {
+                let dx_left = x0 + radius - 1 - x
+                let dx_right = x - (x1 - radius)
+                let dx = if dx_left > 0 { dx_left } else if dx_right > 0 { dx_right } else { 0 }
+                let off = row + x.to_u64() * 3
+
+                if dx == 0 {
+                    if in_flat_border_y {
+                        blend_px(mut raw, off, br, bg, bb, ba)
+                    } else if do_fill {
+                        blend_px(mut raw, off, fr, fg, fb, fa)
+                    }
+                } else {
+                    let d2 = dx * dx * 65536 + dy2
+                    if d2 >= outer_hi {
+                        // outside corner
+                    } else if bw == 0 {
+                        // fill only with SDF AA
+                        if do_fill {
+                            let cov = if d2 <= outer_lo {
+                                255u64
+                            } else if outer_span > 0 {
+                                (((outer_hi - d2) * 255) / outer_span).to_u64()
+                            } else {
+                                255u64
+                            }
+                            blend_px(mut raw, off, fr, fg, fb, mul255(fa, cov))
+                        }
+                    } else {
+                        // border + optional fill with smooth outer and inner SDF AA
+                        let outer_cov = if d2 <= outer_lo {
+                            255u64
+                        } else if outer_span > 0 {
+                            (((outer_hi - d2) * 255) / outer_span).to_u64()
+                        } else {
+                            255u64
+                        }
+                        if r_inner <= 0 || d2 >= inner_hi {
+                            blend_px(mut raw, off, br, bg, bb, mul255(ba, outer_cov))
+                        } else if d2 <= inner_lo {
+                            if do_fill {
+                                blend_px(mut raw, off, fr, fg, fb, fa)
+                            }
+                        } else {
+                            let fill_cov = if inner_span > 0 {
+                                (((inner_hi - d2) * 255) / inner_span).to_u64()
+                            } else {
+                                0u64
+                            }
+                            if do_fill && fill_cov > 0 {
+                                blend_px(mut raw, off, fr, fg, fb, mul255(fa, fill_cov))
+                            }
+                            let border_cov = if outer_cov > fill_cov { outer_cov - fill_cov } else { 0 }
+                            if border_cov > 0 {
+                                blend_px(mut raw, off, br, bg, bb, mul255(ba, border_cov))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Fast integer 2-stop linear-gradient / solid background fill for one row.
+// Supports CSS angle snapped to 8 octants (0, 45, 90, 135, 180, 225, 270, 315 deg).
+@overflow(wrap)
+fn grad_row_fill(
+    mut dst: [u8],
+    dst_off: u64,
+    width: u64,
+    height: u64,
+    y: u64,
+    c0: u32,
+    c1: u32,
+    has_grad: bool,
+    angle_deg: i64,
+) {
+    let r0 = rgba_r(c0)
+    let g0 = rgba_g(c0)
+    let b0 = rgba_b(c0)
+    if !has_grad {
+        let rr = r0.to_u8()
+        let gg = g0.to_u8()
+        let bb = b0.to_u8()
+        for x in 0u64..width {
+            let p = dst_off + x * 3
+            dst[p] = rr
+            dst[p + 1] = gg
+            dst[p + 2] = bb
+        }
+        return
+    }
+    let r1 = rgba_r(c1)
+    let g1 = rgba_g(c1)
+    let b1 = rgba_b(c1)
+    // Normalize angle to 0..359
+    let raw_a = angle_deg % 360
+    let a = if raw_a < 0 { raw_a + 360 } else { raw_a }
+    // Vertical (0 / 180) fast path: constant color across the whole row!
+    let is_vert_down = a >= 158 && a < 203
+    let is_vert_up = a < 23 || a >= 338
+    if is_vert_down || is_vert_up {
+        let den = if height > 1 { height - 1 } else { 1 }
+        let t = if is_vert_down { (y * 256) / den } else { ((den - y) * 256) / den }
+        let inv = 256 - t
+        let rr = ((r0 * inv + r1 * t) >> 8).to_u8()
+        let gg = ((g0 * inv + g1 * t) >> 8).to_u8()
+        let bb = ((b0 * inv + b1 * t) >> 8).to_u8()
+        for x in 0u64..width {
+            let p = dst_off + x * 3
+            dst[p] = rr
+            dst[p + 1] = gg
+            dst[p + 2] = bb
+        }
+        return
+    }
+    let den_x = if width > 1 { width - 1 } else { 1 }
+    let den_y = if height > 1 { height - 1 } else { 1 }
+    let is_horiz_r = a >= 68 && a < 113
+    let is_horiz_l = a >= 248 && a < 293
+    if is_horiz_r || is_horiz_l {
+        let step_q16 = (256u64 << 16) / den_x
+        let _ = loop (x: u64 = 0, acc: u64 = 0) {
+            if x >= width {
+                break 0i64
+            }
+            let t_raw = acc >> 16
+            let t = if is_horiz_r { t_raw } else { 256 - t_raw }
+            let inv = 256 - t
+            let p = dst_off + x * 3
+            dst[p] = ((r0 * inv + r1 * t) >> 8).to_u8()
+            dst[p + 1] = ((g0 * inv + g1 * t) >> 8).to_u8()
+            dst[p + 2] = ((b0 * inv + b1 * t) >> 8).to_u8()
+            continue(x + 1, acc + step_q16)
+        }
+        return
+    }
+    // Diagonal octants (45, 135, 225, 315) — Q16 fixed-point, zero divisions per pixel!
+    let flip_x = a >= 203 && a < 338
+    let flip_y = a < 68 || a >= 293
+    let ty = if flip_y { ((den_y - y) * 128) / den_y } else { (y * 128) / den_y }
+    let step_q16 = (128u64 << 16) / den_x
+    let _ = loop (x: u64 = 0, acc: u64 = 0) {
+        if x >= width {
+            break 0i64
+        }
+        let tx_raw = acc >> 16
+        let tx = if flip_x { 128 - tx_raw } else { tx_raw }
+        let t = tx + ty
+        let inv = 256 - t
+        let p = dst_off + x * 3
+        dst[p] = ((r0 * inv + r1 * t) >> 8).to_u8()
+        dst[p + 1] = ((g0 * inv + g1 * t) >> 8).to_u8()
+        dst[p + 2] = ((b0 * inv + b1 * t) >> 8).to_u8()
+        continue(x + 1, acc + step_q16)
+    }
+}

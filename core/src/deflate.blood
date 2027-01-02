@@ -1,0 +1,280 @@
+namespace cf_og
+
+// ---------------------------------------------------------------------------
+// Dirty-Band Marking & Fast Static Restore
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn mark_dirty_bands(
+    mut scratch: [u32],
+    dirty_base: u64,
+    band_count: u64,
+    band_h: i64,
+    y0: i64,
+    h: i64,
+    canvas_h: i64,
+) {
+    if h <= 0 || band_h <= 0 {
+        return
+    }
+    let cy0 = if y0 - 2 < 0 { 0 } else { y0 - 2 }
+    let cy1 = if y0 + h + 2 > canvas_h { canvas_h } else { y0 + h + 2 }
+    if cy1 <= cy0 {
+        return
+    }
+    let b0 = (cy0 / band_h).to_u64()
+    let b1 = ((cy1 - 1) / band_h).to_u64()
+    let end = if b1 < band_count { b1 } else { band_count - 1 }
+    for b in b0..=end {
+        scratch[dirty_base + b] = 1u32
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fast Fixed-Huffman LZ77 Deflate with Byte-Aligned Sync Flush (Per Dirty Band)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn bit_rev8(v: u32) -> u32 {
+    let x = ((v & 0xF0u32) >> 4u32) | ((v & 0x0Fu32) << 4u32)
+    let x = ((x & 0xCCu32) >> 2u32) | ((x & 0x33u32) << 2u32)
+    ((x & 0xAAu32) >> 1u32) | ((x & 0x55u32) << 1u32)
+}
+
+@overflow(wrap)
+fn bit_rev(code: u32, nbits: u32) -> u32 {
+    bit_rev8(code) >> (8u32 - nbits)
+}
+
+@overflow(wrap)
+fn bit_rev9(code: u32) -> u32 {
+    (bit_rev8(code & 0xFFu32) << 1u32) | (code >> 8u32)
+}
+
+@overflow(wrap)
+fn put_bits(mut out: [u8], wp: u64, buf: u64, cnt: u32, val: u32, nbits: u32) -> (u64, u64, u32) {
+    let b = buf | (val.to_u64() << cnt.to_u64())
+    let c = cnt + nbits
+    loop (p: u64 = wp, bb: u64 = b, cc: u32 = c) {
+        if cc < 8u32 {
+            break (p, bb, cc)
+        }
+        out[p] = (bb & 0xFFu64).to_u8()
+        continue(p + 1, bb >> 8u64, cc - 8u32)
+    }
+}
+
+@overflow(wrap)
+fn emit_fixed_lit(mut out: [u8], wp: u64, buf: u64, cnt: u32, sym: u32) -> (u64, u64, u32) {
+    if sym <= 143u32 {
+        put_bits(mut out, wp, buf, cnt, bit_rev8(0x30u32 + sym), 8u32)
+    } else if sym <= 255u32 {
+        put_bits(mut out, wp, buf, cnt, bit_rev9(0x190u32 + (sym - 144u32)), 9u32)
+    } else if sym <= 279u32 {
+        put_bits(mut out, wp, buf, cnt, bit_rev8(sym - 256u32) >> 1u32, 7u32)
+    } else {
+        put_bits(mut out, wp, buf, cnt, bit_rev8(0xC0u32 + (sym - 280u32)), 8u32)
+    }
+}
+
+@overflow(wrap)
+fn emit_fixed_len(mut out: [u8], wp: u64, buf: u64, cnt: u32, length: u32) -> (u64, u64, u32) {
+    let (sym, base, extra): (u32, u32, u32) = if length <= 10u32 {
+        (257u32 + (length - 3u32), length, 0u32)
+    } else if length <= 18u32 {
+        let off = length - 11u32
+        (265u32 + (off >> 1u32), 11u32 + (off & 0xFEu32), 1u32)
+    } else if length <= 34u32 {
+        let off = length - 19u32
+        (269u32 + (off >> 2u32), 19u32 + (off & 0xFCu32), 2u32)
+    } else if length <= 66u32 {
+        let off = length - 35u32
+        (273u32 + (off >> 3u32), 35u32 + (off & 0xF8u32), 3u32)
+    } else if length <= 130u32 {
+        let off = length - 67u32
+        (277u32 + (off >> 4u32), 67u32 + (off & 0xF0u32), 4u32)
+    } else if length <= 257u32 {
+        let off = length - 131u32
+        (281u32 + (off >> 5u32), 131u32 + (off & 0xE0u32), 5u32)
+    } else {
+        (285u32, 258u32, 0u32)
+    }
+    let (wp1, buf1, cnt1) = emit_fixed_lit(mut out, wp, buf, cnt, sym)
+    if extra == 0u32 {
+        (wp1, buf1, cnt1)
+    } else {
+        put_bits(mut out, wp1, buf1, cnt1, length - base, extra)
+    }
+}
+
+@overflow(wrap)
+fn emit_fixed_dist(mut out: [u8], wp: u64, buf: u64, cnt: u32, dist: u32) -> (u64, u64, u32) {
+    let d = dist - 1u32
+    let (code, base, extra): (u32, u32, u32) = if d < 4u32 {
+        (d, d, 0u32)
+    } else if d < 8u32 {
+        (4u32 + ((d - 4u32) >> 1u32), 4u32 + ((d - 4u32) & 0xFEu32), 1u32)
+    } else if d < 16u32 {
+        (6u32 + ((d - 8u32) >> 2u32), 8u32 + ((d - 8u32) & 0xFCu32), 2u32)
+    } else if d < 32u32 {
+        (8u32 + ((d - 16u32) >> 3u32), 16u32 + ((d - 16u32) & 0xF8u32), 3u32)
+    } else if d < 64u32 {
+        (10u32 + ((d - 32u32) >> 4u32), 32u32 + ((d - 32u32) & 0xF0u32), 4u32)
+    } else if d < 128u32 {
+        (12u32 + ((d - 64u32) >> 5u32), 64u32 + ((d - 64u32) & 0xE0u32), 5u32)
+    } else if d < 256u32 {
+        (14u32 + ((d - 128u32) >> 6u32), 128u32 + ((d - 128u32) & 0xC0u32), 6u32)
+    } else if d < 512u32 {
+        (16u32 + ((d - 256u32) >> 7u32), 256u32 + ((d - 256u32) & 0x80u32), 7u32)
+    } else if d < 1024u32 {
+        (18u32 + ((d - 512u32) >> 8u32), 512u32 + ((d - 512u32) & 0xFF00u32), 8u32)
+    } else if d < 2048u32 {
+        (20u32 + ((d - 1024u32) >> 9u32), 1024u32 + ((d - 1024u32) & 0xFE00u32), 9u32)
+    } else if d < 4096u32 {
+        (22u32 + ((d - 2048u32) >> 10u32), 2048u32 + ((d - 2048u32) & 0xFC00u32), 10u32)
+    } else if d < 8192u32 {
+        (24u32 + ((d - 4096u32) >> 11u32), 4096u32 + ((d - 4096u32) & 0xF800u32), 11u32)
+    } else if d < 16384u32 {
+        (26u32 + ((d - 8192u32) >> 12u32), 8192u32 + ((d - 8192u32) & 0xF000u32), 12u32)
+    } else {
+        (28u32 + ((d - 16384u32) >> 13u32), 16384u32 + ((d - 16384u32) & 0xE000u32), 13u32)
+    }
+    let (wp1, buf1, cnt1) = put_bits(mut out, wp, buf, cnt, bit_rev(code, 5u32), 5u32)
+    if extra == 0u32 {
+        (wp1, buf1, cnt1)
+    } else {
+        put_bits(mut out, wp1, buf1, cnt1, d - base, extra)
+    }
+}
+
+@overflow(wrap)
+fn hash4(data: [u8], pos: u64) -> u64 {
+    let v = data[pos].to_u32()
+        | (data[pos + 1].to_u32() << 8u32)
+        | (data[pos + 2].to_u32() << 16u32)
+        | (data[pos + 3].to_u32() << 24u32)
+    (((v * 0x9E3779B1u32) >> (32u32 - HASH_BITS)) & HASH_MASK).to_u64()
+}
+
+@overflow(wrap)
+fn match_len(data: [u8], a: u64, b: u64, max_len: u64) -> u64 {
+    loop (k: u64 = 0) {
+        if k >= max_len || data[a + k] != data[b + k] {
+            break k
+        }
+        continue(k + 1)
+    }
+}
+
+// Encode one self-contained dirty band using fast LZ77 fixed-Huffman deflate,
+// ending byte-aligned with an empty stored sync-flush block (`00 00 FF FF`).
+// Note: window stays strictly inside `band_buf[0..band_len]` (zero cross-band refs).
+@overflow(wrap)
+priv fn deflate_band_sync_flush(
+    band_buf: [u8],
+    band_len: u64,
+    row_stride: u64,
+    mut out: [u8],
+    out_pos: u64,
+    mut hash: [u32],
+    use_sub_filter: bool,
+    use_hash: bool,
+) -> u64 {
+    if use_hash {
+        for i in 0u64..HASH_SIZE {
+            hash[i] = 0xFFFFFFFFu32
+        }
+    }
+
+    // BFINAL=0, BTYPE=01 (fixed Huffman) => 0b010 = 2u32
+    let (wp0, buf0, cnt0) = put_bits(mut out, out_pos, 0u64, 0u32, 2u32, 3u32)
+    let p_dist: u64 = if use_sub_filter { 1 } else { 3 }
+    let can_vert = row_stride <= WINDOW_SIZE
+
+    let (wp_end, buf_end, cnt_end) = loop (
+        pos: u64 = 0,
+        wp: u64 = wp0,
+        buf: u64 = buf0,
+        cnt: u32 = cnt0,
+        miss: u64 = 0,
+    ) {
+        if pos >= band_len {
+            break (wp, buf, cnt)
+        }
+        let rem = band_len - pos
+        let max_l = if rem < MAX_MATCH { rem } else { MAX_MATCH }
+        let cur_b = band_buf[pos]
+
+        let (best_len, best_dist): (u64, u64) = if max_l >= 3 {
+            // 1. Check previous row (vertical run) with inline 1-byte guard
+            let v_len = if can_vert && pos >= row_stride && cur_b == band_buf[pos - row_stride] {
+                match_len(band_buf, pos - row_stride, pos, max_l)
+            } else {
+                0
+            }
+            if v_len >= MAX_MATCH {
+                (v_len, row_stride)
+            } else {
+                // 2. Check dist=3 (solid RGB pixel run in None filter) or dist=1 (Sub filter zeros)
+                let p_len = if pos >= p_dist && cur_b == band_buf[pos - p_dist] {
+                    match_len(band_buf, pos - p_dist, pos, max_l)
+                } else {
+                    0
+                }
+                let (bl0, bd0) = if p_len > v_len { (p_len, p_dist) } else { (v_len, row_stride) }
+                // Adaptive LZ77 hash4 skip: on smooth diagonal gradients with repeated misses,
+                // skip expensive hash4 table probes to keep CPU comfortably inside 10 ms.
+                if !use_hash || bl0 >= 64 || max_l < 4 || miss >= 24 {
+                    (bl0, bd0)
+                } else {
+                    let h = hash4(band_buf, pos)
+                    let prev = hash[h]
+                    hash[h] = pos.to_u32()
+                    if prev != 0xFFFFFFFFu32 {
+                        let prev_u64 = prev.to_u64()
+                        let dist = pos - prev_u64
+                        if dist > 0 && dist <= WINDOW_SIZE && cur_b == band_buf[prev_u64] {
+                            let h_len = match_len(band_buf, prev_u64, pos, max_l)
+                            if h_len > bl0 {
+                                (h_len, dist)
+                            } else {
+                                (bl0, bd0)
+                            }
+                        } else {
+                            (bl0, bd0)
+                        }
+                    } else {
+                        (bl0, bd0)
+                    }
+                }
+            }
+        } else {
+            (0, 0)
+        }
+
+        if best_len >= 3 {
+            let (wp1, buf1, cnt1) = emit_fixed_len(mut out, wp, buf, cnt, best_len.to_u32())
+            let (wp2, buf2, cnt2) = emit_fixed_dist(mut out, wp1, buf1, cnt1, best_dist.to_u32())
+            continue(pos + best_len, wp2, buf2, cnt2, 0)
+        } else {
+            let (wp1, buf1, cnt1) = emit_fixed_lit(mut out, wp, buf, cnt, cur_b.to_u32())
+            continue(pos + 1, wp1, buf1, cnt1, if miss < 64 { miss + 1 } else { miss })
+        }
+    }
+
+    // End of fixed-Huffman block (EOB = 256)
+    let (wp_eob, buf_eob, cnt_eob) = emit_fixed_lit(mut out, wp_end, buf_end, cnt_end, 256u32)
+    // Non-final empty stored sync-flush block: 3 bits 0b000, pad to byte boundary, 00 00 FF FF
+    let (wp_s, buf_s, cnt_s) = put_bits(mut out, wp_eob, buf_eob, cnt_eob, 0u32, 3u32)
+    let wp_al = if cnt_s > 0u32 {
+        out[wp_s] = (buf_s & 0xFFu64).to_u8()
+        wp_s + 1
+    } else {
+        wp_s
+    }
+    out[wp_al] = 0x00u8
+    out[wp_al + 1] = 0x00u8
+    out[wp_al + 2] = 0xFFu8
+    out[wp_al + 3] = 0xFFu8
+    wp_al + 4
+}
