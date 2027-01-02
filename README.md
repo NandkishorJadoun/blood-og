@@ -55,7 +55,7 @@ See [examples/vite/](./examples/vite/) (HTML), [examples/jsx/](./examples/jsx/) 
 
 ## Benchmarks
 
-Built with **Blood `0.0.29`** (`wasm32`, **zero Wasm imports**, **0 B** linear-memory growth after init).
+Built with **Blood `0.0.30`** (`wasm32`, **zero Wasm imports**, **0 B** linear-memory growth after init).
 
 ### Cloudflare Workers Observability (FRA)
 
