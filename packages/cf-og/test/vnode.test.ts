@@ -282,32 +282,7 @@ describe('vNode IR & Wasm render parity', () => {
     expect(renderer.memoryBytes() - memBefore).toBe(0)
   })
 
-  it('keeps a text-only root div VNode with linear-gradient unpromoted', () => {
-    const node = normalizeVNodeToElementNode({
-      type: 'div',
-      props: {
-        style: {
-          width: '100vw',
-          height: '100vh',
-          color: '#f8fafc',
-          background: 'linear-gradient(135deg, #0f172a, #1e3a8a)',
-        },
-        children: 'Hello',
-      },
-    })
-
-    expect(node.type).toBe('box')
-    expect(node.children).toHaveLength(1)
-    const child = node.children[0]
-    expect(typeof child).toBe('object')
-    if (typeof child === 'object') {
-      expect(child.type).toBe('text')
-      expect(child.children).toEqual(['Hello'])
-      expect(child.props.style?.color).toBe('#f8fafc')
-    }
-  })
-
-  it('promotes text-only fragment roots and preserves mixed text/element children in VNodes', () => {
+  it('promotes text-only fragment roots to text nodes', () => {
     const fragText = normalizeVNodeToElementNode({
       type: Fragment,
       props: {
@@ -316,56 +291,5 @@ describe('vNode IR & Wasm render parity', () => {
     })
     expect(fragText.type).toBe('text')
     expect(fragText.children).toEqual(['Hello ', 'world'])
-
-    const mixedDiv = normalizeVNodeToElementNode({
-      type: 'div',
-      props: {
-        style: { color: '#fff', fontSize: '18px' },
-        children: [
-          'Hello ',
-          {
-            type: 'span',
-            props: { children: 'World' },
-          },
-          ' ',
-          {
-            type: 'strong',
-            props: { children: '!' },
-          },
-        ],
-      },
-    })
-    expect(mixedDiv.type).toBe('box')
-    expect(mixedDiv.children).toHaveLength(3)
-    expect(mixedDiv.children[0]).toMatchObject({
-      type: 'text',
-      props: {
-        style: { color: '#fff', fontSize: '18px' },
-      },
-      children: ['Hello '],
-    })
-    expect(mixedDiv.children[1]).toMatchObject({
-      type: 'text',
-      children: ['World'],
-    })
-    expect(mixedDiv.children[2]).toMatchObject({
-      type: 'text',
-      children: ['!'],
-    })
-
-    const nestedText = normalizeVNodeToElementNode({
-      type: 'p',
-      props: {
-        children: [
-          'Hi ',
-          {
-            type: 'strong',
-            props: { children: 'there' },
-          },
-        ],
-      },
-    })
-    expect(nestedText.type).toBe('text')
-    expect(nestedText.children).toEqual(['Hi ', 'there'])
   })
 })

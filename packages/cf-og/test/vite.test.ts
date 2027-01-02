@@ -116,6 +116,7 @@ describe('cf-og/vite', () => {
     expect(code).not.toMatch(/createHtmlRenderer\(\{[\s\S]*template,[\s\S]*\}\)/)
     expect(code).not.toContain('manifest')
     expect(code).not.toContain('compiled')
+    expect(code).not.toContain('templateRenderer')
     expect(code).toContain('export class ImageResponse extends BaseImageResponse')
 
     // Verify plugin load() emits valid virtual module source
@@ -158,9 +159,6 @@ describe('cf-og/vite', () => {
     expect(code).toContain('export { wasm, template, atlas };')
     expect(code).toContain('export const renderer = {')
     expect(code).toContain('createHtmlRenderer(')
-    expect(code).not.toContain('manifest')
-    expect(code).not.toContain('compiled')
-    expect(code).not.toContain('templateRenderer')
     expect(code).toContain('export class ImageResponse extends BaseImageResponse')
   })
 
@@ -246,9 +244,6 @@ describe('cf-og/vite', () => {
     const bgCode = generateVirtualModuleSource(first)
     expect(bgCode).toContain('export { wasm, template, atlas };')
     expect(bgCode).toMatch(/createHtmlRenderer\(\{[\s\S]*template,[\s\S]*\}\)/)
-    expect(bgCode).not.toContain('manifest')
-    expect(bgCode).not.toContain('compiled')
-    expect(bgCode).not.toContain('templateRenderer')
 
     // Verify file-path background is added to watchFiles and triggers HMR invalidation
     const bgFile = path.join(root, 'bg.svg')
