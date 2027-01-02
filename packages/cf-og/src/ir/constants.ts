@@ -25,6 +25,6 @@ export const PSLOT_SPRITE = 3
 
 export const PAYLOAD_HDR_SIZE = 12
 export const PAYLOAD_DEBUG = 1
-export const NODE_STRIDE = 64
+export const NODE_STRIDE = 80
 export const NONE_U16 = 0xFFFF
 export const NONE_U8 = 0xFF

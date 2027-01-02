@@ -125,11 +125,17 @@ interface IRNode {
   padLeft: number
   gapMain: number
   gapCross: number
-  borderWidth: number
+  borderTop: number
+  borderRight: number
+  borderBottom: number
+  borderLeft: number
   borderRadius: number
   fgRgba: number
   bgRgba: number
-  borderRgba: number
+  borderTopRgba: number
+  borderRightRgba: number
+  borderBottomRgba: number
+  borderLeftRgba: number
   opacity: number
   spriteIdx: number
   lsQ8: number
@@ -344,7 +350,19 @@ export function compileTreeToIR({
     }
 
     const border = parseBorder(style, fgColor, ctxW)
-    if (border.width > 0 && border.rgba >>> 24 > 0)
+    const btW = border.top.width > 0 && (border.top.rgba >>> 24) > 0
+      ? border.top.width
+      : 0
+    const brW = border.right.width > 0 && (border.right.rgba >>> 24) > 0
+      ? border.right.width
+      : 0
+    const bbW = border.bottom.width > 0 && (border.bottom.rgba >>> 24) > 0
+      ? border.bottom.width
+      : 0
+    const blW = border.left.width > 0 && (border.left.rgba >>> 24) > 0
+      ? border.left.width
+      : 0
+    if (btW > 0 || brW > 0 || bbW > 0 || blW > 0)
       flags |= FLAG_HAS_BORDER
 
     const pad = parsePadding(style, ctxW)
@@ -447,10 +465,10 @@ export function compileTreeToIR({
     const rawMaxW = Math.round(parsePx(style.maxWidth ?? props.maxWidth, 0, ctxW))
     const rawMaxH = Math.round(parsePx(style.maxHeight ?? props.maxHeight, 0, ctxH))
     const extraW = isContentBox
-      ? pad.left + pad.right + border.width * 2
+      ? pad.left + pad.right + blW + brW
       : 0
     const extraH = isContentBox
-      ? pad.top + pad.bottom + border.width * 2
+      ? pad.top + pad.bottom + btW + bbW
       : 0
     const nodeW = rawW > 0
       ? rawW + extraW
@@ -588,7 +606,13 @@ export function compileTreeToIR({
             if (kidIsContentBox) {
               const kp = parsePadding(ks, kidCtx)
               const kb = parseBorder(ks, fgColor, kidCtx)
-              extraKW = kp.left + kp.right + kb.width * 2
+              const kbl = kb.left.width > 0 && (kb.left.rgba >>> 24) > 0
+                ? kb.left.width
+                : 0
+              const kbr = kb.right.width > 0 && (kb.right.rgba >>> 24) > 0
+                ? kb.right.width
+                : 0
+              extraKW = kp.left + kp.right + kbl + kbr
             }
             const kw = rawKw > 0
               ? rawKw + extraKW
@@ -736,11 +760,25 @@ export function compileTreeToIR({
       padLeft: pad.left,
       gapMain,
       gapCross,
-      borderWidth: border.width,
+      borderTop: btW,
+      borderRight: brW,
+      borderBottom: bbW,
+      borderLeft: blW,
       borderRadius: effRadius,
       fgRgba: effFgRgba,
       bgRgba,
-      borderRgba: border.rgba,
+      borderTopRgba: btW > 0
+        ? border.top.rgba
+        : 0,
+      borderRightRgba: brW > 0
+        ? border.right.rgba
+        : 0,
+      borderBottomRgba: bbW > 0
+        ? border.bottom.rgba
+        : 0,
+      borderLeftRgba: blW > 0
+        ? border.left.rgba
+        : 0,
       opacity,
       spriteIdx,
       lsQ8: clampI16(lsQ8),
@@ -801,21 +839,26 @@ export function compileTreeToIR({
     nodeBuf[o + 31] = n.padLeft
     nodeBuf[o + 32] = n.gapMain
     nodeBuf[o + 33] = n.gapCross
-    nodeBuf[o + 34] = n.borderWidth
-    nodeBuf[o + 35] = n.borderRadius
-    ndv.setUint32(o + 36, n.fgRgba >>> 0, true)
-    ndv.setUint32(o + 40, n.bgRgba >>> 0, true)
-    ndv.setUint32(o + 44, n.borderRgba >>> 0, true)
-    nodeBuf[o + 48] = n.opacity
-    nodeBuf[o + 49] = NONE_U8
-    nodeBuf[o + 50] = NONE_U8
-    nodeBuf[o + 51] = n.spriteIdx
-    ndv.setInt16(o + 52, n.lsQ8, true)
-    ndv.setInt16(o + 54, n.baseOff, true)
-    ndv.setUint16(o + 56, n.staticStrOff, true)
-    ndv.setUint16(o + 58, n.staticStrLen, true)
-    ndv.setUint16(o + 60, NONE_U16, true)
-    ndv.setUint16(o + 62, n.xflags, true)
+    nodeBuf[o + 34] = n.borderTop
+    nodeBuf[o + 35] = n.borderRight
+    nodeBuf[o + 36] = n.borderBottom
+    nodeBuf[o + 37] = n.borderLeft
+    nodeBuf[o + 38] = n.borderRadius
+    nodeBuf[o + 39] = n.opacity
+    ndv.setUint32(o + 40, n.fgRgba >>> 0, true)
+    ndv.setUint32(o + 44, n.bgRgba >>> 0, true)
+    ndv.setUint32(o + 48, n.borderTopRgba >>> 0, true)
+    ndv.setUint32(o + 52, n.borderRightRgba >>> 0, true)
+    ndv.setUint32(o + 56, n.borderBottomRgba >>> 0, true)
+    ndv.setUint32(o + 60, n.borderLeftRgba >>> 0, true)
+    nodeBuf[o + 64] = n.spriteIdx
+    nodeBuf[o + 65] = 0
+    ndv.setInt16(o + 66, n.lsQ8, true)
+    ndv.setInt16(o + 68, n.baseOff, true)
+    ndv.setUint16(o + 70, n.staticStrOff, true)
+    ndv.setUint16(o + 72, n.staticStrLen, true)
+    ndv.setUint16(o + 74, n.xflags, true)
+    ndv.setUint32(o + 76, 0, true)
   }
 
   const totalLen = header.length + nodeBuf.length + staticStrLen

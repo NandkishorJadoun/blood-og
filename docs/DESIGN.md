@@ -52,8 +52,8 @@ Dynamic per-request HTML/CSS rendering (`new ImageResponse(html, options)`) is t
 3. **Runtime IR manifest** — magic `"BOGF"` (`0x46474F42`), version `2`:
    - Generated per request by `compileHtmlToRuntimeIR` directly into Wasm linear memory (no static `manifest.bin` required).
    - Header (32 B): `magic`, `version`, `color_mode`, `width`, `height`, `node_count`, `slot_count`, `root_count`, `band_height`, `debug_color_rgba`, `nodes_off`, `flags`.
-   - Flat BFS-ordered node array (`64` B/node): guarantees `parent_index < child_index` and contiguous direct children `[first_child .. first_child + child_count)`. Supports `BOX` (`0`), `TEXT` (`1`), `IMAGE` (`3`).
-   - Layout properties: `flexDirection` (`row`/`column`), `flexWrap`, `gap_main`/`gap_cross`, `padding` (TRBL), `alignItems` (`start`/`center`/`end`/`stretch`), `justifyContent` (`start`/`center`/`end`/`space-between`), `flexGrow`, `position: absolute`, `width`/`height`/`maxWidth`/`maxHeight`, `borderWidth`, `borderRadius`, `fg_rgba`/`bg_rgba`/`border_rgba`, `opacity`, `maxLines`, explicit `\n`, ellipsis truncation (`…`), `uppercase`, and `hideIfEmpty`.
+   - Flat BFS-ordered node array (`80` B/node): guarantees `parent_index < child_index` and contiguous direct children `[first_child .. first_child + child_count)`. Supports `BOX` (`0`), `TEXT` (`1`), `IMAGE` (`3`).
+   - Layout properties: `flexDirection` (`row`/`column`), `flexWrap`, `gap_main`/`gap_cross`, `padding` (TRBL), `alignItems` (`start`/`center`/`end`/`stretch`), `justifyContent` (`start`/`center`/`end`/`space-between`), `flexGrow`, `position: absolute`, `width`/`height`/`maxWidth`/`maxHeight`, per-side `border` widths & colors (TRBL), `borderRadius`, `fg_rgba`/`bg_rgba`, `opacity`, `maxLines`, explicit `\n`, ellipsis truncation (`…`), `uppercase`, and `hideIfEmpty`.
    - Static UTF-8 string table appended immediately after nodes.
 
 ## Request Payload (`BOGP`)

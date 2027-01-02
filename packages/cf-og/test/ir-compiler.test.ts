@@ -30,6 +30,38 @@ describe('cSS parsing helpers', () => {
     expect(parseColorRgba('rgba(255, 0, 128, 0.5)')).toBe(0x808000FF)
   })
 
+  it('parses hsl() and hsla() colors with angle units, space/slash syntax, gradients, and borders', () => {
+    expect(parseColorRgba('hsl(0, 100%, 50%)')).toBe(0xFF0000FF)
+    expect(parseColorRgba('hsl(120, 100%, 50%)')).toBe(0xFF00FF00)
+    expect(parseColorRgba('hsl(240, 100%, 50%)')).toBe(0xFFFF0000)
+    expect(parseColorRgba('hsl(360, 100%, 50%)')).toBe(0xFF0000FF)
+    expect(parseColorRgba('hsl(-120, 100%, 50%)')).toBe(0xFFFF0000)
+    expect(parseColorRgba('hsl(0.5turn, 100%, 50%)')).toBe(0xFFFFFF00)
+    expect(parseColorRgba('hsl(100grad, 100%, 50%)')).toBe(0xFF00FF80)
+    expect(parseColorRgba('hsl(2.094395102rad, 100%, 50%)')).toBe(0xFF00FF00)
+    expect(parseColorRgba('hsl(0, 0%, 50%)')).toBe(0xFF808080)
+    expect(parseColorRgba('hsla(0, 100%, 50%, 0.5)')).toBe(0x800000FF)
+    expect(parseColorRgba('hsl(240 100% 50% / 50%)')).toBe(0x80FF0000)
+    expect(parseColorRgba('HSL(120DEG 100% 50%)')).toBe(0xFF00FF00)
+    expect(parseColorRgba('hsl(0, 150%, -10%)')).toBe(0xFF000000)
+    expect(parseColorRgba('hsl(0, 0, 100)')).toBe(0xFFFFFFFF)
+    expect(() => parseColorRgba('hsl(120, 50%)')).toThrow(/Unsupported color value/)
+    expect(() => parseColorRgba('hsl(120px, 50%, 50%)')).toThrow(/Unsupported color value/)
+    expect(() => parseColorRgba('hsl(120, 50%, 50%, 0.5, 1)')).toThrow(/Unsupported color value/)
+
+    expect(parseLinearGradient('linear-gradient(90deg, hsl(0, 100%, 50%), hsla(240, 100%, 50%, 0.5))')).toEqual({
+      angle: 90,
+      c0: 0xFF0000FF,
+      c1: 0x80FF0000,
+    })
+    expect(parseBorder({ borderLeft: '4px solid hsla(120, 100%, 50%, 0.5)' })).toEqual({
+      top: { width: 0, rgba: 0 },
+      right: { width: 0, rgba: 0 },
+      bottom: { width: 0, rgba: 0 },
+      left: { width: 4, rgba: 0x8000FF00 },
+    })
+  })
+
   it('parses 2-stop linear gradients', () => {
     const grad = parseLinearGradient('linear-gradient(135deg, #0f172a, #1e3a8a)')
     expect(grad).not.toBeNull()
@@ -54,8 +86,22 @@ describe('cSS parsing helpers', () => {
       left: 20,
     })
     expect(parseBorder({ border: '2px solid #ded7ca' })).toEqual({
-      width: 2,
-      rgba: parseColorRgba('#ded7ca'),
+      top: {
+        width: 2,
+        rgba: parseColorRgba('#ded7ca'),
+      },
+      right: {
+        width: 2,
+        rgba: parseColorRgba('#ded7ca'),
+      },
+      bottom: {
+        width: 2,
+        rgba: parseColorRgba('#ded7ca'),
+      },
+      left: {
+        width: 2,
+        rgba: parseColorRgba('#ded7ca'),
+      },
     })
   })
 
@@ -76,12 +122,102 @@ describe('cSS parsing helpers', () => {
     expect(parseColorRgba('  CRIMSON  ')).toBe(0xFF3C14DC)
     expect(parseColorRgba('grey')).toBe(parseColorRgba('gray'))
     expect(parseBorder({ border: '2px solid rebeccapurple' })).toEqual({
-      width: 2,
-      rgba: parseColorRgba('rebeccapurple'),
+      top: {
+        width: 2,
+        rgba: parseColorRgba('rebeccapurple'),
+      },
+      right: {
+        width: 2,
+        rgba: parseColorRgba('rebeccapurple'),
+      },
+      bottom: {
+        width: 2,
+        rgba: parseColorRgba('rebeccapurple'),
+      },
+      left: {
+        width: 2,
+        rgba: parseColorRgba('rebeccapurple'),
+      },
     })
     expect(parseBorder({ border: '3px dashed currentColor' }, 'gold')).toEqual({
-      width: 3,
-      rgba: parseColorRgba('gold'),
+      top: {
+        width: 3,
+        rgba: parseColorRgba('gold'),
+      },
+      right: {
+        width: 3,
+        rgba: parseColorRgba('gold'),
+      },
+      bottom: {
+        width: 3,
+        rgba: parseColorRgba('gold'),
+      },
+      left: {
+        width: 3,
+        rgba: parseColorRgba('gold'),
+      },
+    })
+  })
+
+  it('parses directional borders, 4-value border shorthands, and side overrides', () => {
+    const red = parseColorRgba('red')
+    const green = parseColorRgba('green')
+    const blue = parseColorRgba('blue')
+    const gold = parseColorRgba('gold')
+
+    expect(parseBorder({
+      borderTop: '4px solid red',
+      borderRight: '2px dashed green',
+      borderBottom: '1px solid blue',
+      borderLeft: '6px solid currentColor',
+    }, 'gold')).toEqual({
+      top: { width: 4, rgba: red },
+      right: { width: 2, rgba: green },
+      bottom: { width: 1, rgba: blue },
+      left: { width: 6, rgba: gold },
+    })
+
+    expect(parseBorder({
+      border: '2px solid red',
+      borderWidth: '1px 2px 3px 4px',
+      borderColor: 'rgba(255, 0, 0, 0.5) green',
+      borderTop: 'none',
+      borderLeftWidth: 10,
+      borderLeftColor: 'blue',
+    })).toEqual({
+      top: { width: 0, rgba: 0x800000FF },
+      right: { width: 2, rgba: green },
+      bottom: { width: 3, rgba: 0x800000FF },
+      left: { width: 10, rgba: blue },
+    })
+
+    expect(parseBorder({
+      border: '4px solid red',
+      borderRightStyle: 'hidden',
+      borderBottomStyle: 'none',
+    })).toEqual({
+      top: { width: 4, rgba: red },
+      right: { width: 0, rgba: red },
+      bottom: { width: 0, rgba: red },
+      left: { width: 4, rgba: red },
+    })
+
+    expect(parseBorder({
+      borderWidth: '4px',
+      borderColor: 'red',
+      borderStyle: 'none solid',
+    })).toEqual({
+      top: { width: 0, rgba: red },
+      right: { width: 4, rgba: red },
+      bottom: { width: 0, rgba: red },
+      left: { width: 4, rgba: red },
+    })
+
+    expect(parseBorder({ border: '0' })).toEqual({
+      top: { width: 0, rgba: 0 },
+      right: { width: 0, rgba: 0 },
+      bottom: { width: 0, rgba: 0 },
+      left: { width: 0, rgba: 0 },
     })
   })
 
@@ -123,7 +259,7 @@ describe('cSS parsing helpers', () => {
 describe('iR compilation for margin, box-sizing, line-height, and currentColor', () => {
   const readNode = (manifest: Uint8Array, idx: number) => {
     const dv = new DataView(manifest.buffer, manifest.byteOffset, manifest.byteLength)
-    const o = 32 + idx * 64
+    const o = 32 + idx * 80
     return {
       kind: manifest[o],
       x: dv.getInt16(o + 16, true),
@@ -137,9 +273,16 @@ describe('iR compilation for margin, box-sizing, line-height, and currentColor',
       padBottom: manifest[o + 30],
       padLeft: manifest[o + 31],
       flexGrow: manifest[o + 7],
-      fgRgba: dv.getUint32(o + 36, true),
-      bgRgba: dv.getUint32(o + 40, true),
-      borderRgba: dv.getUint32(o + 44, true),
+      borderTop: manifest[o + 34],
+      borderRight: manifest[o + 35],
+      borderBottom: manifest[o + 36],
+      borderLeft: manifest[o + 37],
+      fgRgba: dv.getUint32(o + 40, true),
+      bgRgba: dv.getUint32(o + 44, true),
+      borderTopRgba: dv.getUint32(o + 48, true),
+      borderRightRgba: dv.getUint32(o + 52, true),
+      borderBottomRgba: dv.getUint32(o + 56, true),
+      borderLeftRgba: dv.getUint32(o + 60, true),
     }
   }
 
@@ -181,14 +324,43 @@ describe('iR compilation for margin, box-sizing, line-height, and currentColor',
     const bb = readNode(ir.manifest, ir.nodeIndexByName.bb!)
     expect(bb.width).toBe(200)
     expect(bb.height).toBe(100)
-    expect(bb.borderRgba).toBe(parseColorRgba('navy'))
+    expect(bb.borderTopRgba).toBe(parseColorRgba('navy'))
 
     const cb = readNode(ir.manifest, ir.nodeIndexByName.cb!)
     expect(cb.width).toBe(234) // 200 + 15 + 15 + 4
     expect(cb.height).toBe(124) // 100 + 10 + 10 + 4
     expect(cb.maxWidth).toBe(284) // 250 + 15 + 15 + 4
     expect(cb.maxHeight).toBe(174) // 150 + 10 + 10 + 4
-    expect(cb.borderRgba).toBe(parseColorRgba('coral'))
+    expect(cb.borderTopRgba).toBe(parseColorRgba('coral'))
+  })
+
+  it('encodes per-side border widths/colors and computes asymmetric content-box sizes', () => {
+    const tree = parseTemplateHtml(`
+      <div style="display:flex;width:800px;height:400px;">
+        <div id="dir" style="box-sizing:content-box;width:100px;height:50px;padding:10px;border-top:2px solid red;border-right:4px solid green;border-bottom:6px solid blue;border-left:8px solid gold;"></div>
+        <div id="trans" style="box-sizing:content-box;width:100px;height:50px;border-top:10px solid transparent;border-left:5px solid cyan;"></div>
+      </div>
+    `)
+    const ir = compileTreeToIR({ tree, width: 800, height: 400 })
+    const dir = readNode(ir.manifest, ir.nodeIndexByName.dir!)
+    expect(dir.width).toBe(132) // 100 + 20 + 4 + 8
+    expect(dir.height).toBe(78) // 50 + 20 + 2 + 6
+    expect(dir.borderTop).toBe(2)
+    expect(dir.borderRight).toBe(4)
+    expect(dir.borderBottom).toBe(6)
+    expect(dir.borderLeft).toBe(8)
+    expect(dir.borderTopRgba).toBe(parseColorRgba('red'))
+    expect(dir.borderRightRgba).toBe(parseColorRgba('green'))
+    expect(dir.borderBottomRgba).toBe(parseColorRgba('blue'))
+    expect(dir.borderLeftRgba).toBe(parseColorRgba('gold'))
+
+    const trans = readNode(ir.manifest, ir.nodeIndexByName.trans!)
+    expect(trans.width).toBe(105) // 100 + 0 + 5
+    expect(trans.height).toBe(50) // transparent top border contributes 0
+    expect(trans.borderTop).toBe(0)
+    expect(trans.borderTopRgba).toBe(0)
+    expect(trans.borderLeft).toBe(5)
+    expect(trans.borderLeftRgba).toBe(parseColorRgba('cyan'))
   })
 
   it('resolves currentColor for color, background, and border', () => {
@@ -202,7 +374,10 @@ describe('iR compilation for margin, box-sizing, line-height, and currentColor',
     const crimson = parseColorRgba('crimson')
     expect(child.fgRgba).toBe(crimson)
     expect(child.bgRgba).toBe(crimson)
-    expect(child.borderRgba).toBe(crimson)
+    expect(child.borderTopRgba).toBe(crimson)
+    expect(child.borderRightRgba).toBe(crimson)
+    expect(child.borderBottomRgba).toBe(crimson)
+    expect(child.borderLeftRgba).toBe(crimson)
   })
 })
 
@@ -248,7 +423,7 @@ describe('font-family fallback lists and unbaked size warnings', () => {
 
   it('selects the first matching family in order and respects generic fallbacks', () => {
     const readFontSlot = (manifest: Uint8Array, idx: number) =>
-      new DataView(manifest.buffer, manifest.byteOffset, manifest.byteLength).getUint16(32 + idx * 64 + 14, true)
+      new DataView(manifest.buffer, manifest.byteOffset, manifest.byteLength).getUint16(32 + idx * 80 + 14, true)
 
     const tree = parseTemplateHtml(`
       <div style="display:flex;flex-direction:column;width:600px;height:300px;font-family:'Unknown', 'jakarta', sans-serif;">
@@ -368,17 +543,17 @@ describe('hTML template parsing', () => {
     // Root box carries the gradient metadata (c0, c1, angle)
     expect(ir.manifest[32]).toBe(NODE_BOX)
     expect(ir.manifest[32 + 1]! & FLAG_HAS_BG).toBe(FLAG_HAS_BG)
-    expect(dv.getUint32(32 + 36, true)).toBe(parseColorRgba('#1e3a8a'))
-    expect(dv.getUint32(32 + 40, true)).toBe(parseColorRgba('#0f172a'))
-    expect(dv.getInt16(32 + 54, true)).toBe(135)
+    expect(dv.getUint32(32 + 40, true)).toBe(parseColorRgba('#1e3a8a'))
+    expect(dv.getUint32(32 + 44, true)).toBe(parseColorRgba('#0f172a'))
+    expect(dv.getInt16(32 + 68, true)).toBe(135)
 
     // Implicit child text node keeps CSS color and default baseline offset
-    const co = 32 + 64
+    const co = 32 + 80
     expect(ir.manifest[co]).toBe(NODE_TEXT)
     expect(ir.manifest[co + 1]! & FLAG_HAS_BG).toBe(0)
-    expect(dv.getUint32(co + 36, true)).toBe(parseColorRgba('#f8fafc'))
-    expect(dv.getUint32(co + 40, true)).toBe(0)
-    expect(dv.getInt16(co + 54, true)).toBe(0)
+    expect(dv.getUint32(co + 40, true)).toBe(parseColorRgba('#f8fafc'))
+    expect(dv.getUint32(co + 44, true)).toBe(0)
+    expect(dv.getInt16(co + 68, true)).toBe(0)
   })
 
   it('does not set MFLAG_ROOT_GRAD or clobber fgRgba/baseOff on direct text or image roots', () => {
@@ -395,9 +570,9 @@ describe('hTML template parsing', () => {
     expect(tdv.getUint32(28, true) & MFLAG_ROOT_GRAD).toBe(0)
     expect(textIr.manifest[32]).toBe(NODE_TEXT)
     expect(textIr.manifest[32 + 1]! & FLAG_HAS_BG).toBe(0)
-    expect(tdv.getUint32(32 + 36, true)).toBe(parseColorRgba('#f8fafc'))
-    expect(tdv.getUint32(32 + 40, true)).toBe(0)
-    expect(tdv.getInt16(32 + 54, true)).toBe(0)
+    expect(tdv.getUint32(32 + 40, true)).toBe(parseColorRgba('#f8fafc'))
+    expect(tdv.getUint32(32 + 44, true)).toBe(0)
+    expect(tdv.getInt16(32 + 68, true)).toBe(0)
 
     const imgTree = parseTemplateHtml(`
       <img width="120" height="120" style="background:linear-gradient(135deg, #0f172a, #1e3a8a);" />
@@ -412,18 +587,18 @@ describe('hTML template parsing', () => {
     expect(idv.getUint32(28, true) & MFLAG_ROOT_GRAD).toBe(0)
     expect(imgIr.manifest[32]).toBe(NODE_IMAGE)
     expect(imgIr.manifest[32 + 1]! & FLAG_HAS_BG).toBe(0)
-    expect(idv.getUint32(32 + 40, true)).toBe(0)
-    expect(idv.getInt16(32 + 54, true)).toBe(0)
+    expect(idv.getUint32(32 + 44, true)).toBe(0)
+    expect(idv.getInt16(32 + 68, true)).toBe(0)
   })
 
   it('preserves mixed text and element children in boxes and flattens nested elements in text nodes', () => {
     const readStaticText = (manifest: Uint8Array, idx: number): string => {
       const dv = new DataView(manifest.buffer, manifest.byteOffset, manifest.byteLength)
-      const o = 32 + idx * 64
-      const off = dv.getUint16(o + 56, true)
-      const len = dv.getUint16(o + 58, true)
+      const o = 32 + idx * 80
+      const off = dv.getUint16(o + 70, true)
+      const len = dv.getUint16(o + 72, true)
       const nodeCount = dv.getUint16(12, true)
-      const base = 32 + nodeCount * 64 + off
+      const base = 32 + nodeCount * 80 + off
       return new TextDecoder().decode(manifest.subarray(base, base + len))
     }
 
@@ -529,7 +704,7 @@ describe('hTML template parsing', () => {
       fontCatalog: catalog,
     })
     const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
-    const fontSlotOf = (id: string) => dv.getUint16(32 + ir.nodeIndexByName[id]! * 64 + 14, true)
+    const fontSlotOf = (id: string) => dv.getUint16(32 + ir.nodeIndexByName[id]! * 80 + 14, true)
     expect(fontSlotOf('n')).toBe(0)
     expect(fontSlotOf('s')).toBe(1)
     expect(fontSlotOf('b')).toBe(2)
@@ -552,7 +727,7 @@ describe('hTML template parsing', () => {
     `)
     const ir = compileTreeToIR({ tree, width: 500, height: 100 })
     const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
-    const o = 32 + ir.nodeIndexByName.grow! * 64
+    const o = 32 + ir.nodeIndexByName.grow! * 80
     expect(dv.getInt16(o + 24, true)).toBe(246)
   })
 
@@ -568,7 +743,7 @@ describe('hTML template parsing', () => {
     `)
     const ir = compileTreeToIR({ tree, width: 600, height: 300 })
     const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
-    const o = 32 + ir.nodeIndexByName.wrap! * 64
+    const o = 32 + ir.nodeIndexByName.wrap! * 80
     expect(dv.getInt16(o + 24, true)).toBe(460)
   })
 
@@ -582,7 +757,7 @@ describe('hTML template parsing', () => {
     `)
     const ir = compileTreeToIR({ tree, width: 100, height: 40 })
     const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
-    const maxWOf = (id: string) => dv.getInt16(32 + ir.nodeIndexByName[id]! * 64 + 24, true)
+    const maxWOf = (id: string) => dv.getInt16(32 + ir.nodeIndexByName[id]! * 80 + 24, true)
     expect(maxWOf('a')).toBe(33)
     expect(maxWOf('b')).toBe(33)
     expect(maxWOf('c')).toBe(34)
@@ -597,8 +772,10 @@ describe('hTML template parsing', () => {
       rootFontSize: 16,
     })).toBe(30)
     expect(parseBorder({ border: '0.125rem solid #fff' }, undefined, { canvasW: 1200, canvasH: 630, rootFontSize: 16 })).toEqual({
-      width: 2,
-      rgba: 0xFFFFFFFF,
+      top: { width: 2, rgba: 0xFFFFFFFF },
+      right: { width: 2, rgba: 0xFFFFFFFF },
+      bottom: { width: 2, rgba: 0xFFFFFFFF },
+      left: { width: 2, rgba: 0xFFFFFFFF },
     })
 
     const catalog = [
@@ -629,10 +806,10 @@ describe('hTML template parsing', () => {
       fontCatalog: catalog,
     })
     const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
-    const off = (id: string) => 32 + ir.nodeIndexByName[id]! * 64
-    expect(dv.getUint8(off('avatar') + 35)).toBe(100) // 50% of 200x200
+    const off = (id: string) => 32 + ir.nodeIndexByName[id]! * 80
+    expect(dv.getUint8(off('avatar') + 38)).toBe(100) // 50% of 200x200
     expect(dv.getUint8(off('avatar') + 34)).toBe(4) // 0.25rem @ 16px
-    expect(dv.getUint8(off('pill') + 35)).toBe(255) // auto-sized 50% pill clamped in Wasm to min(w,h)/2
+    expect(dv.getUint8(off('pill') + 38)).toBe(255) // auto-sized 50% pill clamped in Wasm to min(w,h)/2
     expect(dv.getUint8(off('pill') + 34)).toBe(2) // 0.125rem @ 16px
     expect(dv.getUint16(off('remText') + 14, true)).toBe(1) // 2rem = 32px slot
   })
@@ -645,7 +822,7 @@ describe('hTML template parsing', () => {
     `)
     const ir = compileTreeToIR({ tree, width: 800, height: 400 })
     const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
-    const rowTextOff = 32 + ir.nodeIndexByName.rowText! * 64
+    const rowTextOff = 32 + ir.nodeIndexByName.rowText! * 80
     expect(dv.getInt16(rowTextOff + 24, true)).toBe(672) // 800 - 128
 
     const maxTree = parseTemplateHtml(`
@@ -658,8 +835,8 @@ describe('hTML template parsing', () => {
     `)
     const maxIr = compileTreeToIR({ tree: maxTree, width: 800, height: 400 })
     const mdv = new DataView(maxIr.manifest.buffer, maxIr.manifest.byteOffset, maxIr.manifest.byteLength)
-    expect(mdv.getInt16(32 + maxIr.nodeIndexByName.insideMax! * 64 + 24, true)).toBe(260) // 300 - 40
-    expect(mdv.getInt16(32 + maxIr.nodeIndexByName.pctHeight! * 64 + 22, true)).toBe(40) // 50% of (120 - 40)
+    expect(mdv.getInt16(32 + maxIr.nodeIndexByName.insideMax! * 80 + 24, true)).toBe(260) // 300 - 40
+    expect(mdv.getInt16(32 + maxIr.nodeIndexByName.pctHeight! * 80 + 22, true)).toBe(40) // 50% of (120 - 40)
   })
 
   it('handles #RGBA, invalid hex, rgb/rgba percentages, alpha clamping, and uppercase LINEAR-GRADIENT', () => {
@@ -703,8 +880,8 @@ describe('hTML template parsing', () => {
       solidBg: true,
     })
     const gdv = new DataView(rootGradIr.manifest.buffer, rootGradIr.manifest.byteOffset, rootGradIr.manifest.byteLength)
-    expect(gdv.getUint32(32 + 40, true)).toBe(parseColorRgba('#ff0000'))
-    expect(gdv.getUint32(32 + 36, true)).toBe(parseColorRgba('#0000ff'))
+    expect(gdv.getUint32(32 + 44, true)).toBe(parseColorRgba('#ff0000'))
+    expect(gdv.getUint32(32 + 40, true)).toBe(parseColorRgba('#0000ff'))
 
     expect(parseInlineStyle(
       '/* leading comment */ color: #fff !important; font-family: "Foo; Bar", sans-serif; /* mid */ background-image: url("data:image/svg+xml;utf8,<svg/>") !IMPORTANT; width: 100px /* trailing */;',
@@ -746,7 +923,7 @@ describe('hTML template parsing', () => {
       onWarning: msg => warnings.push(msg),
     })
     const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
-    const lsOf = (id: string) => dv.getInt16(32 + ir.nodeIndexByName[id]! * 64 + 52, true)
+    const lsOf = (id: string) => dv.getInt16(32 + ir.nodeIndexByName[id]! * 80 + 66, true)
     expect(lsOf('px')).toBe(512) // 2px * 256
     expect(lsOf('em')).toBe(-256) // -0.05 * 20px = -1px * 256
     expect(lsOf('rem')).toBe(1024) // 0.25 * 16px = 4px * 256
@@ -867,7 +1044,7 @@ describe('hTML template parsing', () => {
     const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
     expect(dv.getInt16(32 + 16, true)).toBe(-32768)
     expect(dv.getInt16(32 + 20, true)).toBe(32767)
-    expect(ir.manifest[32 + 48]).toBe(255)
+    expect(ir.manifest[32 + 39]).toBe(255)
   })
 
   it('prefers exact font matches over substring matches and classifies generic families accurately', () => {

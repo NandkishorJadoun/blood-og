@@ -216,6 +216,14 @@ export function parseColorRgba(input: string | number | number[] | null | undefi
       )
     }
   }
+  const parseAlpha = (tok: string): number => {
+    const val = tok.endsWith('%')
+      ? Number.parseFloat(tok.slice(0, -1)) / 100
+      : Number(tok)
+    if (!Number.isFinite(val))
+      throw new TypeError(`Unsupported color value: "${input}"`)
+    return Math.max(0, Math.min(1, val)) * 255
+  }
   const m = s.match(/^rgba?\(([^)]+)\)$/)
   if (m) {
     const rawParts = m[1]!.trim().split(/[,\s/]+/).filter(Boolean)
@@ -233,14 +241,6 @@ export function parseColorRgba(input: string | number | number[] | null | undefi
         throw new TypeError(`Unsupported color value: "${input}"`)
       return n
     }
-    const parseAlpha = (tok: string): number => {
-      const val = tok.endsWith('%')
-        ? Number.parseFloat(tok.slice(0, -1)) / 100
-        : Number(tok)
-      if (!Number.isFinite(val))
-        throw new TypeError(`Unsupported color value: "${input}"`)
-      return Math.max(0, Math.min(1, val)) * 255
-    }
     const r = parseChannel(rawParts[0]!)
     const g = parseChannel(rawParts[1]!)
     const b = parseChannel(rawParts[2]!)
@@ -248,6 +248,71 @@ export function parseColorRgba(input: string | number | number[] | null | undefi
       ? 255
       : Math.round(parseAlpha(rawParts[3]!))
     return packRgba(r, g, b, a)
+  }
+  const hm = s.match(/^hsla?\(([^)]+)\)$/)
+  if (hm) {
+    const rawParts = hm[1]!.trim().split(/[,\s/]+/).filter(Boolean)
+    if (rawParts.length < 3 || rawParts.length > 4)
+      throw new Error(`Unsupported color value: "${input}"`)
+    const hueMatch = rawParts[0]!.match(/^(-?(?:\d+(?:\.\d*)?|\.\d+))(deg|turn|rad|grad)?$/)
+    if (!hueMatch)
+      throw new TypeError(`Unsupported color value: "${input}"`)
+    let hDeg = Number.parseFloat(hueMatch[1]!)
+    if (!Number.isFinite(hDeg))
+      throw new TypeError(`Unsupported color value: "${input}"`)
+    const unit = hueMatch[2]
+    if (unit === 'turn')
+      hDeg *= 360
+    else if (unit === 'rad')
+      hDeg = (hDeg * 180) / Math.PI
+    else if (unit === 'grad')
+      hDeg *= 0.9
+    const h = ((hDeg % 360) + 360) % 360
+    const parsePct = (tok: string): number => {
+      const mPct = tok.match(/^(-?(?:\d+(?:\.\d*)?|\.\d+))%?$/)
+      if (!mPct)
+        throw new TypeError(`Unsupported color value: "${input}"`)
+      const n = Number.parseFloat(mPct[1]!)
+      if (!Number.isFinite(n))
+        throw new TypeError(`Unsupported color value: "${input}"`)
+      return Math.max(0, Math.min(100, n)) / 100
+    }
+    const sat = parsePct(rawParts[1]!)
+    const lit = parsePct(rawParts[2]!)
+    const a = rawParts[3] === undefined
+      ? 255
+      : Math.round(parseAlpha(rawParts[3]!))
+    const c = (1 - Math.abs(2 * lit - 1)) * sat
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
+    const mo = lit - c / 2
+    let r1 = 0
+    let g1 = 0
+    let b1 = 0
+    if (h < 60) {
+      r1 = c
+      g1 = x
+    }
+    else if (h < 120) {
+      r1 = x
+      g1 = c
+    }
+    else if (h < 180) {
+      g1 = c
+      b1 = x
+    }
+    else if (h < 240) {
+      g1 = x
+      b1 = c
+    }
+    else if (h < 300) {
+      r1 = x
+      b1 = c
+    }
+    else {
+      r1 = c
+      b1 = x
+    }
+    return packRgba((r1 + mo) * 255, (g1 + mo) * 255, (b1 + mo) * 255, a)
   }
   throw new Error(`Unsupported color value: "${input}"`)
 }
@@ -512,46 +577,265 @@ const BORDER_STYLES = new Set([
   'outset',
 ])
 
+interface BorderSide {
+  width: number
+  rgba: number
+}
+
+export interface BorderSpec {
+  top: BorderSide
+  right: BorderSide
+  bottom: BorderSide
+  left: BorderSide
+}
+
+function splitCssTokens(input: string): string[] {
+  const tokens: string[] = []
+  let depth = 0
+  let start = -1
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!
+    if (ch === '(') {
+      depth++
+      if (start < 0)
+        start = i
+    }
+    else if (ch === ')') {
+      if (depth > 0)
+        depth--
+    }
+    else if (/\s/.test(ch) && depth === 0) {
+      if (start >= 0) {
+        tokens.push(input.slice(start, i))
+        start = -1
+      }
+    }
+    else if (start < 0) {
+      start = i
+    }
+  }
+  if (start >= 0)
+    tokens.push(input.slice(start))
+  return tokens
+}
+
+function expandFourValues<T>(parts: T[]): [T, T, T, T] | null {
+  if (parts.length === 0)
+    return null
+  if (parts.length === 1) {
+    return [
+      parts[0]!,
+      parts[0]!,
+      parts[0]!,
+      parts[0]!,
+    ]
+  }
+  if (parts.length === 2) {
+    return [
+      parts[0]!,
+      parts[1]!,
+      parts[0]!,
+      parts[1]!,
+    ]
+  }
+  if (parts.length === 3) {
+    return [
+      parts[0]!,
+      parts[1]!,
+      parts[2]!,
+      parts[1]!,
+    ]
+  }
+  return [
+    parts[0]!,
+    parts[1]!,
+    parts[2]!,
+    parts[3]!,
+  ]
+}
+
+function resolveBorderColor(color: string, currentColor?: string): number {
+  const trimmed = color.trim()
+  if (!trimmed)
+    return 0
+  if (trimmed.toLowerCase() === 'currentcolor') {
+    return currentColor
+      ? parseColorRgba(currentColor)
+      : 0
+  }
+  return parseColorRgba(trimmed)
+}
+
+function parseBorderShorthand(
+  raw: string,
+  currentColor?: string,
+  ctx: PxContext | null = null,
+): { width?: number, rgba?: number, hidden?: boolean } {
+  const tokens = splitCssTokens(raw.trim())
+  let width: number | undefined
+  let rgba: number | undefined
+  let hidden: boolean | undefined
+
+  for (const tok of tokens) {
+    const low = tok.toLowerCase()
+    if (low === 'none' || low === 'hidden') {
+      hidden = true
+      width = 0
+    }
+    else if (BORDER_STYLES.has(low)) {
+      hidden = false
+    }
+    else if (low === '0') {
+      width = 0
+    }
+    else if (/^[0-9.]+(?:px|em|rem|vw|vh)$/i.test(low)) {
+      width = parsePx(tok, 0, ctx)
+    }
+    else if (
+      low === 'currentcolor'
+      || low === 'transparent'
+      || low in NAMED_COLORS
+      || /^(?:rgba?|hsla?)\([^)]+\)$/i.test(low)
+      || /^#[0-9a-f]{3,8}$/i.test(low)
+    ) {
+      rgba = resolveBorderColor(tok, currentColor)
+    }
+  }
+  return { width, rgba, hidden }
+}
+
+function isHiddenBorderStyle(val: unknown): boolean {
+  const s = String(val ?? '').trim().toLowerCase()
+  return s === 'none' || s === 'hidden'
+}
+
 export function parseBorder(
   style: StyleSpec = {},
   currentColor?: string,
   ctx: PxContext | null = null,
-): { width: number, rgba: number } {
-  let width = 0
-  let color: string | null = style.borderColor ?? null
+): BorderSpec {
+  const widths: [number, number, number, number] = [0, 0, 0, 0]
+  const rgbas: [number, number, number, number] = [0, 0, 0, 0]
+  const hidden: [boolean, boolean, boolean, boolean] = [false, false, false, false]
+
   if (style.border != null) {
-    const s = String(style.border).trim()
-    const wm = s.match(/([0-9.]+(?:px|em|rem|vw|vh))/i)
-    if (wm)
-      width = parsePx(wm[1]!, 0, ctx)
-    if (!color) {
-      const fnMatch = s.match(/rgba?\([^)]+\)|#[0-9a-f]{3,8}/i)
-      if (fnMatch) {
-        color = fnMatch[0]
-      }
-      else {
-        for (const tok of s.split(/\s+/)) {
-          const low = tok.toLowerCase()
-          if (BORDER_STYLES.has(low) || /^-?[0-9.]+(?:px|em|rem|vw|vh|%)?$/.test(low))
-            continue
-          if (low === 'currentcolor' || low === 'transparent' || low in NAMED_COLORS) {
-            color = tok
-            break
-          }
-        }
-      }
+    const parsed = parseBorderShorthand(String(style.border), currentColor, ctx)
+    if (parsed.width !== undefined) {
+      widths[0] = widths[1] = widths[2] = widths[3] = parsed.width
+    }
+    if (parsed.rgba !== undefined) {
+      rgbas[0] = rgbas[1] = rgbas[2] = rgbas[3] = parsed.rgba
+    }
+    if (parsed.hidden !== undefined) {
+      hidden[0] = hidden[1] = hidden[2] = hidden[3] = parsed.hidden
     }
   }
-  if (style.borderWidth != null)
-    width = parsePx(style.borderWidth, width, ctx)
-  const resolvedColor = color && color.trim().toLowerCase() === 'currentcolor'
-    ? (currentColor ?? null)
-    : color
+
+  if (style.borderWidth != null) {
+    const parts = typeof style.borderWidth === 'number'
+      ? [style.borderWidth]
+      : splitCssTokens(String(style.borderWidth).trim()).map(p => parsePx(p, 0, ctx))
+    const expanded = expandFourValues(parts)
+    if (expanded) {
+      widths[0] = expanded[0]
+      widths[1] = expanded[1]
+      widths[2] = expanded[2]
+      widths[3] = expanded[3]
+    }
+  }
+
+  if (style.borderColor != null) {
+    const parts = splitCssTokens(String(style.borderColor).trim()).map(c =>
+      resolveBorderColor(c, currentColor))
+    const expanded = expandFourValues(parts)
+    if (expanded) {
+      rgbas[0] = expanded[0]
+      rgbas[1] = expanded[1]
+      rgbas[2] = expanded[2]
+      rgbas[3] = expanded[3]
+    }
+  }
+
+  if (style.borderStyle != null) {
+    const parts = splitCssTokens(String(style.borderStyle).trim()).map(s => isHiddenBorderStyle(s))
+    const expanded = expandFourValues(parts)
+    if (expanded) {
+      hidden[0] = expanded[0]
+      hidden[1] = expanded[1]
+      hidden[2] = expanded[2]
+      hidden[3] = expanded[3]
+    }
+  }
+
+  const sides: Array<{
+    idx: 0 | 1 | 2 | 3
+    shorthand: string | undefined
+    width: number | string | undefined
+    color: string | undefined
+    style: string | undefined
+  }> = [
+    {
+      idx: 0,
+      shorthand: style.borderTop,
+      width: style.borderTopWidth,
+      color: style.borderTopColor,
+      style: style.borderTopStyle,
+    },
+    {
+      idx: 1,
+      shorthand: style.borderRight,
+      width: style.borderRightWidth,
+      color: style.borderRightColor,
+      style: style.borderRightStyle,
+    },
+    {
+      idx: 2,
+      shorthand: style.borderBottom,
+      width: style.borderBottomWidth,
+      color: style.borderBottomColor,
+      style: style.borderBottomStyle,
+    },
+    {
+      idx: 3,
+      shorthand: style.borderLeft,
+      width: style.borderLeftWidth,
+      color: style.borderLeftColor,
+      style: style.borderLeftStyle,
+    },
+  ]
+
+  for (const s of sides) {
+    const i = s.idx
+    if (s.shorthand != null) {
+      const parsed = parseBorderShorthand(String(s.shorthand), currentColor, ctx)
+      if (parsed.width !== undefined)
+        widths[i] = parsed.width
+      if (parsed.rgba !== undefined)
+        rgbas[i] = parsed.rgba
+      if (parsed.hidden !== undefined)
+        hidden[i] = parsed.hidden
+    }
+    if (s.width != null)
+      widths[i] = parsePx(s.width, widths[i], ctx)
+    if (s.color != null)
+      rgbas[i] = resolveBorderColor(String(s.color), currentColor)
+    if (s.style != null)
+      hidden[i] = isHiddenBorderStyle(s.style)
+  }
+
+  const clampW = (v: number): number => Math.max(0, Math.min(255, Math.round(v)))
+  const makeSide = (i: 0 | 1 | 2 | 3): BorderSide => ({
+    width: hidden[i]
+      ? 0
+      : clampW(widths[i]),
+    rgba: rgbas[i],
+  })
+
   return {
-    width: Math.max(0, Math.min(255, Math.round(width))),
-    rgba: resolvedColor
-      ? parseColorRgba(resolvedColor)
-      : 0,
+    top: makeSide(0),
+    right: makeSide(1),
+    bottom: makeSide(2),
+    left: makeSide(3),
   }
 }
 

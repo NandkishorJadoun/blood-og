@@ -21,7 +21,7 @@ const FONT_ENTRY_SIZE: u64 = 20
 const GLYPH_ENTRY_SIZE: u64 = 16
 const SPRITE_ENTRY_SIZE: u64 = 16
 const MANIFEST_HDR_SIZE: u64 = 32
-const NODE_STRIDE: u64 = 64
+const NODE_STRIDE: u64 = 80
 const PAYLOAD_HDR_SIZE: u64 = 12
 
 // IR node kinds
