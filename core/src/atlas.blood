@@ -1,0 +1,424 @@
+namespace cf_og
+
+// ---------------------------------------------------------------------------
+// Atlas v2 ("BOGA") — O(log N) binary-search codepoint lookup + RGBA sprites
+// ---------------------------------------------------------------------------
+
+fn font_entry_off(atlas: [u8], slot: u64) -> u64 {
+    rd_u32_le(atlas, 12).to_u64() + slot * FONT_ENTRY_SIZE
+}
+
+fn glyph_table_off(atlas: [u8]) -> u64 {
+    rd_u32_le(atlas, 16).to_u64()
+}
+
+fn sprite_table_off(atlas: [u8]) -> u64 {
+    rd_u32_le(atlas, 24).to_u64()
+}
+
+// Binary search for `cp` in sorted glyph table slice belonging to `slot`.
+// Returns byte offset of the 16-byte glyph entry, or 0 if not found.
+@overflow(wrap)
+fn find_glyph_off(atlas: [u8], slot: u64, cp: u32) -> u64 {
+    let font_count = rd_u16_le(atlas, 6).to_u64()
+    if slot >= font_count {
+        return 0
+    }
+    let fo = font_entry_off(atlas, slot)
+    let first = rd_u32_le(atlas, fo + 12).to_u64()
+    let count = rd_u32_le(atlas, fo + 16).to_u64()
+    if count == 0 {
+        return 0
+    }
+    let base = glyph_table_off(atlas)
+    loop (lo: u64 = 0, hi: u64 = count) {
+        if lo >= hi {
+            break 0
+        }
+        let mid = lo + ((hi - lo) >> 1)
+        let go = base + (first + mid) * GLYPH_ENTRY_SIZE
+        let gcp = rd_u32_le(atlas, go)
+        if gcp == cp {
+            break go
+        } else if gcp < cp {
+            continue(mid + 1, hi)
+        } else {
+            continue(lo, mid)
+        }
+    }
+}
+
+// Decode next UTF-8 codepoint at `pos` inside `data[pos..end]`.
+@overflow(wrap)
+fn next_codepoint(data: [u8], pos: u64, end: u64, upper: bool) -> (u32, u64) {
+    let b0 = data[pos]
+    if b0 < 0x80u8 {
+        let ch = if upper && b0 >= 0x61u8 && b0 <= 0x7Au8 {
+            b0 - 32u8
+        } else {
+            b0
+        }
+        (ch.to_u32(), pos + 1)
+    } else if (b0 & 0xE0u8) == 0xC0u8 && pos + 1 < end {
+        let b1 = data[pos + 1].to_u32() & 0x3Fu32
+        let cp = ((b0.to_u32() & 0x1Fu32) << 6u32) | b1
+        (cp, pos + 2)
+    } else if (b0 & 0xF0u8) == 0xE0u8 && pos + 2 < end {
+        let b1 = data[pos + 1].to_u32() & 0x3Fu32
+        let b2 = data[pos + 2].to_u32() & 0x3Fu32
+        let cp = ((b0.to_u32() & 0x0Fu32) << 12u32) | (b1 << 6u32) | b2
+        (cp, pos + 3)
+    } else if (b0 & 0xF8u8) == 0xF0u8 && pos + 3 < end {
+        let b1 = data[pos + 1].to_u32() & 0x3Fu32
+        let b2 = data[pos + 2].to_u32() & 0x3Fu32
+        let b3 = data[pos + 3].to_u32() & 0x3Fu32
+        let cp = ((b0.to_u32() & 0x07u32) << 18u32) | (b1 << 12u32) | (b2 << 6u32) | b3
+        (cp, pos + 4)
+    } else {
+        (0x20u32, pos + 1)
+    }
+}
+
+@overflow(wrap)
+fn glyph_adv_q4(atlas: [u8], slot: u64, cp: u32) -> i64 {
+    let go = find_glyph_off(atlas, slot, cp)
+    if go != 0 {
+        rd_u16_le(atlas, go + 12).to_i64()
+    } else {
+        let fo = font_entry_off(atlas, slot)
+        rd_u16_le(atlas, fo + 8).to_i64()
+    }
+}
+
+@overflow(wrap)
+fn font_line_h(atlas: [u8], slot: u64) -> i64 {
+    let font_count = rd_u16_le(atlas, 6).to_u64()
+    if slot >= font_count {
+        return 0
+    }
+    rd_u16_le(atlas, font_entry_off(atlas, slot) + 2).to_i64()
+}
+
+@overflow(wrap)
+fn font_ascent(atlas: [u8], slot: u64) -> i64 {
+    let font_count = rd_u16_le(atlas, 6).to_u64()
+    if slot >= font_count {
+        return 0
+    }
+    rd_i16_le(atlas, font_entry_off(atlas, slot) + 4)
+}
+
+@overflow(wrap)
+fn font_base_ls_q8(atlas: [u8], slot: u64) -> i64 {
+    let font_count = rd_u16_le(atlas, 6).to_u64()
+    if slot >= font_count {
+        return 0
+    }
+    rd_i16_le(atlas, font_entry_off(atlas, slot) + 10)
+}
+
+@overflow(wrap)
+fn measure_span_px(
+    atlas: [u8],
+    slot: u64,
+    data: [u8],
+    start: u64,
+    end: u64,
+    upper: bool,
+    extra_ls_q8: i64,
+) -> i64 {
+    let base_ls_q8 = font_base_ls_q8(atlas, slot)
+    let ls_q8 = if extra_ls_q8 != 0 { extra_ls_q8 } else { base_ls_q8 }
+    let pen_q8 = loop (pos: u64 = start, acc: i64 = 0) {
+        if pos >= end {
+            break acc
+        }
+        let (cp, next) = next_codepoint(data, pos, end, upper)
+        let adv_q4 = glyph_adv_q4(atlas, slot, cp)
+        let step = adv_q4 * 16 + (if next < end { ls_q8 } else { 0 })
+        continue(next, acc + step)
+    }
+    if pen_q8 <= 0 { 0 } else { (pen_q8 + 255) / 256 }
+}
+
+@overflow(wrap)
+fn blit_glyph_rgb(
+    mut raw: [u8],
+    width: i64,
+    height: i64,
+    atlas: [u8],
+    go: u64,
+    draw_x: i64,
+    draw_y: i64,
+    fr: u64,
+    fg: u64,
+    fb: u64,
+    fa: u64,
+) {
+    let pix_off = rd_u32_le(atlas, go + 4).to_u64()
+    if pix_off == 0 {
+        return
+    }
+    let gw = atlas[go + 8].to_i64()
+    let gh = atlas[go + 9].to_i64()
+    if gw <= 0 || gh <= 0 {
+        return
+    }
+    let is_alpha8 = (atlas[go + 14] & GFLAG_ALPHA8) != 0u8
+    let row_bytes = width.to_u64() * 3
+
+    for py in 0..gh {
+        let ty = draw_y + py
+        if ty >= 0 && ty < height {
+            let row = ty.to_u64() * row_bytes
+            let py_base = py * gw
+            for pxi in 0..gw {
+                let tx = draw_x + pxi
+                if tx >= 0 && tx < width {
+                    let lin = (py_base + pxi).to_u64()
+                    let a8 = if is_alpha8 {
+                        atlas[pix_off + lin].to_u64()
+                    } else {
+                        let bv = atlas[pix_off + (lin >> 1)]
+                        let a4 = if (lin & 1) == 0 {
+                            (bv >> 4u8) & 0x0Fu8
+                        } else {
+                            bv & 0x0Fu8
+                        }
+                        a4.to_u64() * 17
+                    }
+                    if a8 > 0 {
+                        blend_px(mut raw, row + tx.to_u64() * 3, fr, fg, fb, mul255(fa, a8))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn blit_span_rgb(
+    mut raw: [u8],
+    width: i64,
+    height: i64,
+    atlas: [u8],
+    slot: u64,
+    data: [u8],
+    start: u64,
+    end: u64,
+    start_x: i64,
+    baseline_y: i64,
+    color_rgba: u32,
+    opacity: u64,
+    upper: bool,
+    extra_ls_q8: i64,
+    with_ellipsis: bool,
+) {
+    let fa = mul255(rgba_a(color_rgba), opacity)
+    if fa == 0 {
+        return
+    }
+    let fr = rgba_r(color_rgba)
+    let fg = rgba_g(color_rgba)
+    let fb = rgba_b(color_rgba)
+    let base_ls_q8 = font_base_ls_q8(atlas, slot)
+    let ls_q8 = if extra_ls_q8 != 0 { extra_ls_q8 } else { base_ls_q8 }
+
+    let end_pen = loop (pos: u64 = start, pen_q8: i64 = start_x * 256) {
+        if pos >= end {
+            break pen_q8
+        }
+        let (cp, next) = next_codepoint(data, pos, end, upper)
+        let go = find_glyph_off(atlas, slot, cp)
+        let adv_q4 = if go != 0 {
+            let bx = rd_i8(atlas, go + 10)
+            let by = rd_i8(atlas, go + 11)
+            let draw_x = (pen_q8 + 128) / 256 + bx
+            let draw_y = baseline_y - by
+            blit_glyph_rgb(mut raw, width, height, atlas, go, draw_x, draw_y, fr, fg, fb, fa)
+            rd_u16_le(atlas, go + 12).to_i64()
+        } else {
+            let fo = font_entry_off(atlas, slot)
+            rd_u16_le(atlas, fo + 8).to_i64()
+        }
+        continue(next, pen_q8 + adv_q4 * 16 + ls_q8)
+    }
+
+    if with_ellipsis {
+        let ego = find_glyph_off(atlas, slot, ELLIPSIS_CP)
+        if ego != 0 {
+            let bx = rd_i8(atlas, ego + 10)
+            let by = rd_i8(atlas, ego + 11)
+            let draw_x = (end_pen + 128) / 256 + bx
+            let draw_y = baseline_y - by
+            blit_glyph_rgb(mut raw, width, height, atlas, ego, draw_x, draw_y, fr, fg, fb, fa)
+        }
+    }
+}
+
+// Compute next wrapped line supporting explicit `\n` (0x0A), `\r\n`, ASCII spaces,
+// and hard-breaks when a single word exceeds `max_w`.
+// Returns `(line_end, next_pos, hit_newline)`.
+@overflow(wrap)
+fn next_wrapped_line(
+    atlas: [u8],
+    slot: u64,
+    data: [u8],
+    start: u64,
+    end: u64,
+    max_w: i64,
+    upper: bool,
+    extra_ls_q8: i64,
+) -> (u64, u64, bool) {
+    let base_ls_q8 = font_base_ls_q8(atlas, slot)
+    let ls_q8 = if extra_ls_q8 != 0 { extra_ls_q8 } else { base_ls_q8 }
+    let max_q8 = if max_w > 0 { max_w * 256 } else { 1073741824 }
+    loop (pos: u64 = start, pen_q8: i64 = 0, last_space: u64 = 0, last_space_next: u64 = 0) {
+        if pos >= end {
+            break (end, end, false)
+        }
+        let b = data[pos]
+        if b == 0x0Au8 {
+            break (pos, pos + 1, true)
+        }
+        if b == 0x0Du8 {
+            let next = if pos + 1 < end && data[pos + 1] == 0x0Au8 { pos + 2 } else { pos + 1 }
+            break (pos, next, true)
+        }
+        let (cp, next) = next_codepoint(data, pos, end, upper)
+        let adv_q4 = glyph_adv_q4(atlas, slot, cp)
+        let next_pen = pen_q8 + adv_q4 * 16 + (if next < end { ls_q8 } else { 0 })
+
+        if next_pen > max_q8 && pos > start && b != 0x20u8 {
+            if last_space > start {
+                break (last_space, last_space_next, false)
+            } else {
+                break (pos, pos, false)
+            }
+        }
+
+        if b == 0x20u8 {
+            continue(next, next_pen, pos, next)
+        } else {
+            continue(next, next_pen, last_space, last_space_next)
+        }
+    }
+}
+
+// Measure wrapped text: returns `(line_count, max_line_px, overflowed_max_lines)`.
+@overflow(wrap)
+fn measure_wrapped_text(
+    atlas: [u8],
+    slot: u64,
+    data: [u8],
+    start: u64,
+    end: u64,
+    max_w: i64,
+    max_lines: u64,
+    upper: bool,
+    extra_ls_q8: i64,
+) -> (u64, i64, bool) {
+    if start >= end {
+        return (0, 0, false)
+    }
+    let limit = if max_lines == 0 { 64 } else { max_lines }
+    loop (pos: u64 = start, lines: u64 = 0, widest: i64 = 0) {
+        if pos >= end {
+            break (lines, widest, false)
+        }
+        if lines >= limit {
+            break (lines, widest, true)
+        }
+        let (line_end, next, _nl) = next_wrapped_line(atlas, slot, data, pos, end, max_w, upper, extra_ls_q8)
+        let lw = measure_span_px(atlas, slot, data, pos, line_end, upper, extra_ls_q8)
+        let nw = if lw > widest { lw } else { widest }
+        continue(next, lines + 1, nw)
+    }
+}
+
+// Blit straight RGBA8 sprite with optional nearest-neighbor scaling, rounded-rect/circle SDF clip, and opacity.
+@overflow(wrap)
+fn blit_rgba_sprite(
+    mut raw: [u8],
+    width: i64,
+    height: i64,
+    src: [u8],
+    src_off: u64,
+    sw: i64,
+    sh: i64,
+    dx: i64,
+    dy: i64,
+    dw: i64,
+    dh: i64,
+    radius_in: i64,
+    opacity: u64,
+) {
+    if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || opacity == 0 {
+        return
+    }
+    let max_r = (if dw < dh { dw } else { dh }) / 2
+    let radius = if radius_in > max_r { max_r } else if radius_in < 0 { 0 } else { radius_in }
+    let row_bytes = width.to_u64() * 3
+
+    let cy0 = if dy < 0 { 0 } else { dy }
+    let cy1 = if dy + dh > height { height } else { dy + dh }
+    let cx0 = if dx < 0 { 0 } else { dx }
+    let cx1 = if dx + dw > width { width } else { dx + dw }
+
+    let r_outer = radius * 256
+    let outer_hi = (r_outer + 128) * (r_outer + 128)
+    let outer_lo = (r_outer - 128) * (r_outer - 128)
+    let outer_span = outer_hi - outer_lo
+
+    for y in cy0..cy1 {
+        let ly = y - dy
+        let sy = (ly * sh) / dh
+        let srow = src_off + (sy * sw).to_u64() * 4
+        let drow = y.to_u64() * row_bytes
+
+        let dy_top = radius - 1 - ly
+        let dy_bot = ly - (dh - radius)
+        let rdy = if dy_top > 0 { dy_top } else if dy_bot > 0 { dy_bot } else { 0 }
+        let rdy2 = (rdy * 256) * (rdy * 256)
+
+        for x in cx0..cx1 {
+            let lx = x - dx
+            let mask_cov = if radius == 0 || rdy == 0 {
+                255u64
+            } else {
+                let dx_l = radius - 1 - lx
+                let dx_r = lx - (dw - radius)
+                let rdx = if dx_l > 0 { dx_l } else if dx_r > 0 { dx_r } else { 0 }
+                if rdx == 0 {
+                    255u64
+                } else {
+                    let d2 = rdx * rdx * 65536 + rdy2
+                    if d2 >= outer_hi {
+                        0u64
+                    } else if d2 <= outer_lo {
+                        255u64
+                    } else if outer_span > 0 {
+                        (((outer_hi - d2) * 255) / outer_span).to_u64()
+                    } else {
+                        255u64
+                    }
+                }
+            }
+            if mask_cov > 0 {
+                let sx = (lx * sw) / dw
+                let sp = srow + sx.to_u64() * 4
+                let sa = mul255(mul255(src[sp + 3].to_u64(), opacity), mask_cov)
+                if sa > 0 {
+                    blend_px(
+                        mut raw,
+                        drow + x.to_u64() * 3,
+                        src[sp].to_u64(),
+                        src[sp + 1].to_u64(),
+                        src[sp + 2].to_u64(),
+                        sa,
+                    )
+                }
+            }
+        }
+    }
+}

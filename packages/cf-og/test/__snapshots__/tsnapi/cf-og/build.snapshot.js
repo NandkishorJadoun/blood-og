@@ -4,7 +4,6 @@
 // #region Functions
 export async function buildBackgroundTemplate(_) {}
 export async function buildFontAtlas(_) {}
-export async function compileTemplate(_) {}
 export async function loadGoogleFont(_) {}
 export function parseColorRgba(_) {}
 export function parseInlineStyle(_) {}

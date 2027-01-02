@@ -11,13 +11,6 @@ export interface BackgroundTemplateResult {
   filterMode: 'none' | 'sub';
   templateDeflateBytes: number;
 }
-export interface CompiledAssets {
-  template: Uint8Array;
-  atlas: Uint8Array;
-  manifest: Uint8Array;
-  meta: CompiledTemplateMeta;
-  writeTo: (_: string) => void;
-}
 export interface LoadGoogleFontOptions {
   family: string;
   weight?: number;
@@ -30,23 +23,6 @@ export interface SfntMetrics {
   descender: number;
   hasGlyph: (_: number) => boolean;
   advanceUnits: (_: number) => number;
-}
-export interface TemplateSpec {
-  width?: number;
-  height?: number;
-  bandHeight?: number;
-  filterMode?: 'none' | 'sub';
-  alphaBits?: 4 | 8;
-  backgroundColor?: string;
-  debugColor?: string;
-  templateSvg?: string;
-  templateHtml?: string;
-  tree?: ElementNode;
-  fonts: Record<string, Uint8Array | ArrayBuffer>;
-  fallbackFonts?: Array<Uint8Array | ArrayBuffer>;
-  fontSlots?: Record<string, FontSlotSpec>;
-  sprites?: Record<string, SpriteInput>;
-  codepoints?: number[];
 }
 // #endregion
 
@@ -84,9 +60,14 @@ export declare function buildFontAtlas(_: {
   atlas: Uint8Array;
   meta: Partial<CompiledTemplateMeta>;
 }>;
-export declare function compileTemplate(_: TemplateSpec): Promise<CompiledAssets>;
 export declare function loadGoogleFont({ family, weight, text, cacheDir }: LoadGoogleFontOptions): Promise<Buffer>;
+export declare function parseColorRgba(_: string | number | number[] | null | undefined): number;
+export declare function parseInlineStyle(_: string): StyleSpec;
 export declare function parseSfntMetrics(_: Buffer): SfntMetrics;
+export declare function parseTemplateHtml(_: string): {
+  tree: ElementNode;
+  staticSvgs: string[];
+};
 export declare function woffToSfnt(_: Uint8Array | ArrayBuffer): Buffer;
 // #endregion
 
@@ -99,8 +80,5 @@ export { AtlasFontInfo }
 export { ElementNode }
 export { ElementProps }
 export { FontSlotSpec }
-export { parseColorRgba }
-export { parseInlineStyle }
-export { parseTemplateHtml }
 export { StyleSpec }
 // #endregion

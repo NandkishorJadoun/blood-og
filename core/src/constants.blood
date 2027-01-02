@@ -1,0 +1,75 @@
+namespace cf_og
+
+const HASH_BITS: u32 = 13u32
+const HASH_SIZE: u64 = 8192
+const HASH_MASK: u32 = 8191u32
+const WINDOW_SIZE: u64 = 32768
+const MAX_MATCH: u64 = 258
+const ADLER_BASE: u64 = 65521
+
+// Asset magic numbers (little-endian ASCII)
+const TPL_MAGIC: u32 = 0x54474F42u32     // "BOGT"
+const ATLAS_MAGIC: u32 = 0x41474F42u32   // "BOGA"
+const MANIFEST_MAGIC: u32 = 0x46474F42u32 // "BOGF"
+const PAYLOAD_MAGIC: u32 = 0x50474F42u32  // "BOGP"
+
+// Structure sizes
+const TPL_HDR_SIZE: u64 = 32
+const BAND_ENTRY_SIZE: u64 = 16
+const ATLAS_HDR_SIZE: u64 = 32
+const FONT_ENTRY_SIZE: u64 = 20
+const GLYPH_ENTRY_SIZE: u64 = 16
+const SPRITE_ENTRY_SIZE: u64 = 16
+const MANIFEST_HDR_SIZE: u64 = 32
+const NODE_STRIDE: u64 = 64
+const PAYLOAD_HDR_SIZE: u64 = 12
+const OVERRIDE_STRIDE: u64 = 8
+
+// IR node kinds
+const NODE_BOX: u8 = 0u8
+const NODE_TEXT: u8 = 1u8
+const NODE_IMAGE: u8 = 3u8
+
+// IR node flags (byte 1)
+const FLAG_UPPERCASE: u8 = 1u8
+const FLAG_HAS_BORDER: u8 = 2u8
+const FLAG_HIDE_IF_EMPTY: u8 = 4u8
+const FLAG_FLEX_ROW: u8 = 8u8
+const FLAG_FLEX_WRAP: u8 = 16u8
+const FLAG_POS_ABS: u8 = 32u8
+const FLAG_HAS_BG: u8 = 64u8
+const FLAG_STATIC_TEXT: u8 = 128u8
+
+// IR extra_flags (u16 at byte 62)
+const XFLAG_WIDTH_STEP: u32 = 1u32
+const XFLAG_ELLIPSIS: u32 = 4u32
+
+// Payload flags & slot kinds
+const PAYLOAD_DEBUG: u8 = 1u8
+
+// Manifest header flags (u32 at offset 28)
+const MFLAG_SOLID_BG: u32 = 1u32
+const MFLAG_ROOT_GRAD: u32 = 2u32
+const PSLOT_RGBA: u8 = 2u8
+const PSLOT_SPRITE: u8 = 3u8
+
+// Override property ids
+const OVR_VISIBLE: u8 = 0u8
+const OVR_FG_RGBA: u8 = 1u8
+const OVR_BG_RGBA: u8 = 2u8
+const OVR_BORDER_RGBA: u8 = 3u8
+const OVR_OPACITY: u8 = 4u8
+const OVR_SPRITE: u8 = 5u8
+
+// Atlas glyph flags
+const GFLAG_ALPHA8: u8 = 1u8
+
+// Sentinels
+const NONE_U16: u64 = 0xFFFF
+const NONE_U8: u8 = 0xFFu8
+const ELLIPSIS_CP: u32 = 0x2026u32
+
+// Scratch layout strides (in u32 elements)
+const LAY_STRIDE: u64 = 8   // x, y, w, h, visible, font_slot, line_count, content_w
+const STY_STRIDE: u64 = 5   // fg, bg, border, opacity_and_vis, sprite_idx
+const SLT_STRIDE: u64 = 3   // kind, data_off, data_len

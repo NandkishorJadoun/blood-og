@@ -1,0 +1,45 @@
+namespace cf_og
+
+// ---------------------------------------------------------------------------
+// PNG Header & Footer (24-bit RGB Truecolor)
+// ---------------------------------------------------------------------------
+
+fn write_png_header_rgb(mut out: [u8], width: u32, height: u32, crc_table: [u32]) -> u64 {
+    out[0] = 0x89u8
+    out[1] = 0x50u8
+    out[2] = 0x4Eu8
+    out[3] = 0x47u8
+    out[4] = 0x0Du8
+    out[5] = 0x0Au8
+    out[6] = 0x1Au8
+    out[7] = 0x0Au8
+    let p = put_u32_be(mut out, 8, 13u32)
+    let ihdr_type = p
+    out[p] = 0x49u8     // I
+    out[p + 1] = 0x48u8 // H
+    out[p + 2] = 0x44u8 // D
+    out[p + 3] = 0x52u8 // R
+    let p = p + 4
+    let p = put_u32_be(mut out, p, width)
+    let p = put_u32_be(mut out, p, height)
+    out[p] = 8u8     // bit depth 8
+    out[p + 1] = 2u8 // color type 2 (RGB truecolor)
+    out[p + 2] = 0u8 // compression 0
+    out[p + 3] = 0u8 // filter 0
+    out[p + 4] = 0u8 // interlace 0
+    let p = p + 5
+    let crc = crc32_chunk(crc_table, out, ihdr_type, p)
+    put_u32_be(mut out, p, crc)
+}
+
+fn write_iend(mut out: [u8], pos: u64, crc_table: [u32]) -> u64 {
+    let p = put_u32_be(mut out, pos, 0u32)
+    let iend_type = p
+    out[p] = 0x49u8     // I
+    out[p + 1] = 0x45u8 // E
+    out[p + 2] = 0x4Eu8 // N
+    out[p + 3] = 0x44u8 // D
+    let p = p + 4
+    let crc = crc32_chunk(crc_table, out, iend_type, p)
+    put_u32_be(mut out, p, crc)
+}

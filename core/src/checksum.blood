@@ -1,0 +1,72 @@
+namespace cf_og
+
+// ---------------------------------------------------------------------------
+// CRC-32, Adler-32, and O(1) adler32_combine
+// ---------------------------------------------------------------------------
+
+@export("og_init_crc_table")
+@overflow(wrap)
+pub fn og_init_crc_table(mut table: [u32]) {
+    if table.len() < 256 {
+        return
+    }
+    for i in 0u64..256 {
+        let c = loop (k: u64 = 0, v: u32 = i.to_u32()) {
+            if k == 8 {
+                break v
+            }
+            let next = if (v & 1u32) != 0u32 {
+                0xEDB88320u32 ^ (v >> 1u32)
+            } else {
+                v >> 1u32
+            }
+            continue(k + 1, next)
+        }
+        table[i] = c
+    }
+}
+
+@overflow(wrap)
+fn crc32_chunk(table: [u32], data: [u8], type_start: u64, end: u64) -> u32 {
+    let c = loop (i: u64 = type_start, acc: u32 = 0xFFFFFFFFu32) {
+        if i >= end {
+            break acc
+        }
+        let idx = ((acc ^ data[i].to_u32()) & 0xFFu32).to_u64()
+        continue(i + 1, table[idx] ^ (acc >> 8u32))
+    }
+    c ^ 0xFFFFFFFFu32
+}
+
+@overflow(wrap)
+fn adler32_bytes(data: [u8], len: u64) -> u32 {
+    loop (pos: u64 = 0, s1: u32 = 1u32, s2: u32 = 0u32) {
+        if pos >= len {
+            break (s2 << 16u32) | s1
+        }
+        let rem = len - pos
+        let chunk = if rem > 5552 { 5552 } else { rem }
+        let end = pos + chunk
+        let (ns1, ns2) = loop (i: u64 = pos, a: u32 = s1, b: u32 = s2) {
+            if i >= end {
+                break (a % 65521u32, b % 65521u32)
+            }
+            let na = a + data[i].to_u32()
+            let nb = b + na
+            continue(i + 1, na, nb)
+        }
+        continue(end, ns1, ns2)
+    }
+}
+
+@overflow(wrap)
+fn adler32_combine(adler1: u32, adler2: u32, len2: u64) -> u32 {
+    let rem = len2 % ADLER_BASE
+    let s1_a = (adler1 & 0xFFFFu32).to_u64()
+    let s2_a = ((adler1 >> 16u32) & 0xFFFFu32).to_u64()
+    let s1_b = (adler2 & 0xFFFFu32).to_u64()
+    let s2_b = ((adler2 >> 16u32) & 0xFFFFu32).to_u64()
+    let sum1 = (s1_a + s1_b + ADLER_BASE - 1) % ADLER_BASE
+    let sum2 = (rem * s1_a + s2_a + s2_b + ADLER_BASE - rem) % ADLER_BASE
+    ((sum2 << 16) | sum1).to_u32()
+}

@@ -1,0 +1,68 @@
+namespace cf_og
+
+// ---------------------------------------------------------------------------
+// Low-level integer readers & writers
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn rd_u16_le(data: [u8], pos: u64) -> u32 {
+    data[pos].to_u32() | (data[pos + 1].to_u32() << 8u32)
+}
+
+@overflow(wrap)
+fn rd_i16_le(data: [u8], pos: u64) -> i64 {
+    let v = rd_u16_le(data, pos)
+    if (v & 0x8000u32) != 0u32 {
+        v.to_i64() - 65536
+    } else {
+        v.to_i64()
+    }
+}
+
+@overflow(wrap)
+fn rd_i8(data: [u8], pos: u64) -> i64 {
+    let v = data[pos].to_i64()
+    if v >= 128 { v - 256 } else { v }
+}
+
+@overflow(wrap)
+fn rd_u32_le(data: [u8], pos: u64) -> u32 {
+    data[pos].to_u32()
+        | (data[pos + 1].to_u32() << 8u32)
+        | (data[pos + 2].to_u32() << 16u32)
+        | (data[pos + 3].to_u32() << 24u32)
+}
+
+@overflow(wrap)
+fn u32_to_i64(v: u32) -> i64 {
+    if (v & 0x80000000u32) != 0u32 {
+        v.to_i64() - 4294967296
+    } else {
+        v.to_i64()
+    }
+}
+
+@overflow(wrap)
+fn put_u32_be(mut dst: [u8], pos: u64, val: u32) -> u64 {
+    dst[pos] = ((val >> 24u32) & 0xFFu32).to_u8()
+    dst[pos + 1] = ((val >> 16u32) & 0xFFu32).to_u8()
+    dst[pos + 2] = ((val >> 8u32) & 0xFFu32).to_u8()
+    dst[pos + 3] = (val & 0xFFu32).to_u8()
+    pos + 4
+}
+
+fn rgba_r(c: u32) -> u64 { (c & 0xFFu32).to_u64() }
+
+@overflow(wrap)
+fn rgba_g(c: u32) -> u64 { ((c >> 8u32) & 0xFFu32).to_u64() }
+
+@overflow(wrap)
+fn rgba_b(c: u32) -> u64 { ((c >> 16u32) & 0xFFu32).to_u64() }
+
+@overflow(wrap)
+fn rgba_a(c: u32) -> u64 { ((c >> 24u32) & 0xFFu32).to_u64() }
+
+@overflow(wrap)
+fn mul255(a: u64, b: u64) -> u64 {
+    ((a * b) * 257 + 32768) >> 16
+}
