@@ -61,7 +61,7 @@ Dynamic per-request HTML/CSS rendering (`new ImageResponse(html, options)`) is t
 Passed to exported `og_render(raw, template, atlas, manifest, payload, out, crc_table, hash, scratch, band_buf) -> u32` (returns `0` on invalid input, `0xFFFFFFFF` if `out` overflows):
 
 - Header (12 B): `magic = "BOGP"`, `flags` (bit 0 = `debug`), `reserved`, `slot_count: u16`, `reserved: u16`, `reserved: u16`.
-- Slots (`slot_count` entries): `kind: u8` (`0` = text, `2` = inline RGBA image `w:u16, h:u16, pixels`, `3` = atlas sprite index `u16`), `len: u32 LE`, `data`.
+- Slots (`slot_count` entries): `kind: u8` (`0` = empty, `2` = inline RGBA image `w:u16, h:u16, pixels`, `3` = atlas sprite index `u16`), `len: u32 LE`, `data`.
 
 ## Dirty-Band PNG Encoding & Runtime Invariants
 

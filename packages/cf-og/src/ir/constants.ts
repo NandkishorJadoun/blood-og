@@ -19,7 +19,7 @@ export const XFLAG_ELLIPSIS = 4
 export const MFLAG_SOLID_BG = 1
 export const MFLAG_ROOT_GRAD = 2
 
-export const PSLOT_TEXT = 0
+export const PSLOT_EMPTY = 0
 export const PSLOT_RGBA = 2
 export const PSLOT_SPRITE = 3
 

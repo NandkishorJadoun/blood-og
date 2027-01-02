@@ -6,7 +6,6 @@ import type {
   ElementNode,
   OgVNode,
   PxContext,
-  SlotValue,
   StyleSpec,
 } from './types.js'
 import {
@@ -30,9 +29,9 @@ import {
   PAYLOAD_DEBUG,
   PAYLOAD_HDR_SIZE,
   PAYLOAD_MAGIC,
+  PSLOT_EMPTY,
   PSLOT_RGBA,
   PSLOT_SPRITE,
-  PSLOT_TEXT,
   XFLAG_ELLIPSIS,
 } from './constants.js'
 import {
@@ -296,14 +295,7 @@ export function compileTreeToIR({
     let staticStr = { off: 0, len: 0 }
     let fontSlot = 0
     let spriteIdx = NONE_U8
-    let lsQ8 = 0
-    const baseOff = rootGrad
-      ? rootGradAngle
-      : Math.round(parsePx(props.baselineOffset, 0))
-
-    if (props.letterSpacingPx != null) {
-      lsQ8 = Math.round(Number(props.letterSpacingPx) * 256)
-    }
+    const baseOff = rootGrad ? rootGradAngle : 0
 
     if (kind === NODE_TEXT) {
       fontSlot = resolveNodeFont(style, item.inheritedFont)
@@ -398,7 +390,6 @@ export function compileTreeToIR({
         delete innerStyle.marginBottom
         delete innerStyle.marginLeft
         delete innerStyle.flexGrow
-        delete innerStyle.flexShrink
         return {
           type: 'box',
           props: {
@@ -411,9 +402,6 @@ export function compileTreeToIR({
               paddingLeft: m.left,
               ...(ks.flexGrow != null
                 ? { flexGrow: ks.flexGrow }
-                : {}),
-              ...(ks.flexShrink != null
-                ? { flexShrink: ks.flexShrink }
                 : {}),
             },
           },
@@ -527,7 +515,7 @@ export function compileTreeToIR({
       borderRgba: border.rgba,
       opacity,
       spriteIdx,
-      lsQ8,
+      lsQ8: 0,
       baseOff,
       staticStrOff: staticStr.off,
       staticStrLen: staticStr.len,
@@ -629,7 +617,6 @@ function compileTreeToRuntimeIR(
   }: CompileHtmlRuntimeOptions = {},
 ): CompileHtmlRuntimeResult {
   const spriteIndexByName = new Map<string, number>(Object.entries(meta?.sprites ?? {}))
-  const inlineValues: Record<string, SlotValue> = { ...values }
 
   const ir = compileTreeToIR({
     tree,
@@ -640,7 +627,7 @@ function compileTreeToRuntimeIR(
     fontCatalog: meta?.fonts ?? [],
     spriteIndexByName,
     solidBg,
-    inlineValues,
+    inlineValues: values,
     onWarning,
   })
 
@@ -649,9 +636,9 @@ function compileTreeToRuntimeIR(
   let totalPayload = PAYLOAD_HDR_SIZE
   for (let i = 0; i < ir.slotNames.length; i++) {
     const name = ir.slotNames[i]!
-    const raw = inlineValues[name]
+    const raw = values[name]
     if (raw == null) {
-      slots.push({ kind: PSLOT_TEXT, bytes: null })
+      slots.push({ kind: PSLOT_EMPTY, bytes: null })
       totalPayload += 5
     }
     else if (typeof raw === 'object' && 'data' in raw && raw.data) {

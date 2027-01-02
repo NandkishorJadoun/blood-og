@@ -1,13 +1,11 @@
 // Zero-dependency HTML/CSS -> cf-og Mini-Flex Binary IR ("BOGF" v2) compiler.
 // Runs identically in Cloudflare Workers, Node, and Bun (no Node built-ins, no Resvg).
 
-export { MANIFEST_MAGIC } from './ir/constants.js'
 export {
   parseBorder,
   parseColorRgba,
   parseInlineStyle,
   parseLinearGradient,
-  parseLineHeight,
   parseMargin,
   parsePadding,
   parsePx,

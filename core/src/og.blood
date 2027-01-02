@@ -49,30 +49,20 @@ fn sty_set(mut scratch: [u32], sty_base: u64, ni: u64, field: u64, val: u32) {
     scratch[sty_base + ni * STY_STRIDE + field] = val
 }
 
-// Get text slice from either manifest static string table OR payload slot.
+// Get text slice from the manifest static string table (returns (0, 0) if absent).
 fn resolve_text_source(
     manifest: [u8],
     no: u64,
     str_table_off: u64,
-    payload: [u8],
-    scratch: [u32],
-    slt_base: u64,
-) -> (bool, u64, u64) {
+) -> (u64, u64) {
     let flags = manifest[no + 1]
     if (flags & FLAG_STATIC_TEXT) != 0u8 {
         let s_off = str_table_off + rd_u16_le(manifest, no + 56).to_u64()
         let s_len = rd_u16_le(manifest, no + 58).to_u64()
         let s_end = if s_off + s_len <= manifest.len() { s_off + s_len } else { manifest.len() }
-        (true, s_off, s_end)
+        (s_off, s_end)
     } else {
-        let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
-        if slot_idx == NONE_U16 {
-            return (false, 0, 0)
-        }
-        let off = scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()
-        let len = scratch[slt_base + slot_idx * SLT_STRIDE + 2].to_u64()
-        let end = if off + len <= payload.len() { off + len } else { payload.len() }
-        (false, off, end)
+        (0, 0)
     }
 }
 
@@ -266,20 +256,14 @@ pub fn og_render(
             lay_set(mut scratch, ni, 3, 0)
             lay_set(mut scratch, ni, 4, 0)
         } else if kind == NODE_TEXT {
-            let (is_static, s_off, s_end) = resolve_text_source(manifest, no, str_table_off, payload, scratch, slt_base)
+            let (s_off, s_end) = resolve_text_source(manifest, no, str_table_off)
             if hide_empty && s_end <= s_off {
                 lay_set(mut scratch, ni, 2, 0)
                 lay_set(mut scratch, ni, 3, 0)
                 lay_set(mut scratch, ni, 4, 0)
             } else {
                 let fslot = rd_u16_le(manifest, no + 14).to_u64()
-                let (lines, widest) = if is_static {
-                    let (lc, wd, _ov) = measure_wrapped_text(atlas, fslot, manifest, s_off, s_end, avail_inner_w, max_lines, upper, ls_q8)
-                    (lc, wd)
-                } else {
-                    let (lc, wd, _ov) = measure_wrapped_text(atlas, fslot, payload, s_off, s_end, avail_inner_w, max_lines, upper, ls_q8)
-                    (lc, wd)
-                }
+                let (lines, widest, _ov) = measure_wrapped_text(atlas, fslot, manifest, s_off, s_end, avail_inner_w, max_lines, upper, ls_q8)
                 let lh = font_line_h(atlas, fslot)
                 let cw = widest + pad_l + pad_r
                 let ch = lines.to_i64() * lh + pad_t + pad_b
@@ -573,15 +557,9 @@ pub fn og_render(
                                         let k_pb = manifest[kno + 30].to_i64()
                                         let k_pl = manifest[kno + 31].to_i64()
                                         let inner_kw = if nw > k_pl + k_pr { nw - k_pl - k_pr } else { 0 }
-                                        let (is_st, so, se) = resolve_text_source(manifest, kno, str_table_off, payload, scratch, slt_base)
+                                        let (so, se) = resolve_text_source(manifest, kno, str_table_off)
                                         let fs = rd_u16_le(manifest, kno + 14).to_u64()
-                                        let (lc, wd) = if is_st {
-                                            let (l, w, _ov) = measure_wrapped_text(atlas, fs, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
-                                            (l, w)
-                                        } else {
-                                            let (l, w, _ov) = measure_wrapped_text(atlas, fs, payload, so, se, inner_kw, k_ml, k_upper, k_ls)
-                                            (l, w)
-                                        }
+                                        let (lc, wd, _ov) = measure_wrapped_text(atlas, fs, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
                                         if rd_i16_le(manifest, kno + 22) <= 0 {
                                             lay_set(mut scratch, kn, 3, lc.to_i64() * font_line_h(atlas, fs) + k_pt + k_pb)
                                         }
@@ -627,15 +605,9 @@ pub fn og_render(
                                             let k_pb = manifest[kno + 30].to_i64()
                                             let k_pl = manifest[kno + 31].to_i64()
                                             let inner_kw = if nw > k_pl + k_pr { nw - k_pl - k_pr } else { 0 }
-                                            let (is_st, so, se) = resolve_text_source(manifest, kno, str_table_off, payload, scratch, slt_base)
+                                            let (so, se) = resolve_text_source(manifest, kno, str_table_off)
                                             let fs = rd_u16_le(manifest, kno + 14).to_u64()
-                                            let (lc, wd) = if is_st {
-                                                let (l, w, _ov) = measure_wrapped_text(atlas, fs, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
-                                                (l, w)
-                                            } else {
-                                                let (l, w, _ov) = measure_wrapped_text(atlas, fs, payload, so, se, inner_kw, k_ml, k_upper, k_ls)
-                                                (l, w)
-                                            }
+                                            let (lc, wd, _ov) = measure_wrapped_text(atlas, fs, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
                                             if rd_i16_le(manifest, kno + 22) <= 0 {
                                                 lay_set(mut scratch, kn, 3, lc.to_i64() * font_line_h(atlas, fs) + k_pt + k_pb)
                                             }
@@ -786,7 +758,7 @@ pub fn og_render(
                 draw_rounded_rect_rgb(mut raw, width, height, nx, ny, nw, nh, radius, bw, bg_rgba, border_rgba, opacity, has_bg && !skip_bg, has_b)
             } else if kind == NODE_TEXT {
                 draw_rounded_rect_rgb(mut raw, width, height, nx, ny, nw, nh, radius, bw, bg_rgba, border_rgba, opacity, has_bg, has_b)
-                let (is_static, s_off, s_end) = resolve_text_source(manifest, no, str_table_off, payload, scratch, slt_base)
+                let (s_off, s_end) = resolve_text_source(manifest, no, str_table_off)
                 if s_end > s_off {
                     let fslot = lay_get(scratch, ni, 5).to_u64()
                     let lh = font_line_h(atlas, fslot)
@@ -800,18 +772,10 @@ pub fn og_render(
                         if pos >= s_end || line >= max_l {
                             break 0i64
                         }
-                        let (line_end, next_pos, _nl) = if is_static {
-                            next_wrapped_line(atlas, fslot, manifest, pos, s_end, inner_w, upper, ls_q8)
-                        } else {
-                            next_wrapped_line(atlas, fslot, payload, pos, s_end, inner_w, upper, ls_q8)
-                        }
+                        let (line_end, next_pos, _nl) = next_wrapped_line(atlas, fslot, manifest, pos, s_end, inner_w, upper, ls_q8)
                         let is_last = line + 1 >= max_l && next_pos < s_end
                         let draw_ell = want_ellipsis && is_last
-                        let lw = if is_static {
-                            measure_span_px(atlas, fslot, manifest, pos, line_end, upper, ls_q8)
-                        } else {
-                            measure_span_px(atlas, fslot, payload, pos, line_end, upper, ls_q8)
-                        }
+                        let lw = measure_span_px(atlas, fslot, manifest, pos, line_end, upper, ls_q8)
                         let lx = if text_align == 1u8 {
                             nx + pad_l + (inner_w - lw) / 2
                         } else if text_align == 2u8 {
@@ -819,11 +783,7 @@ pub fn og_render(
                         } else {
                             nx + pad_l
                         }
-                        if is_static {
-                            blit_span_rgb(mut raw, width, height, atlas, fslot, manifest, pos, line_end, lx, ly + base_off, fg_rgba, opacity, upper, ls_q8, draw_ell)
-                        } else {
-                            blit_span_rgb(mut raw, width, height, atlas, fslot, payload, pos, line_end, lx, ly + base_off, fg_rgba, opacity, upper, ls_q8, draw_ell)
-                        }
+                        blit_span_rgb(mut raw, width, height, atlas, fslot, manifest, pos, line_end, lx, ly + base_off, fg_rgba, opacity, upper, ls_q8, draw_ell)
                         continue(next_pos, line + 1, ly + lh)
                     }
                 }

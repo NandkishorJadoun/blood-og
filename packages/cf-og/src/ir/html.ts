@@ -14,7 +14,6 @@ function decodeHtmlEntities(str: string): string {
 
 const VOID_TAGS = new Set([
   'img',
-  'slot',
   'br',
   'hr',
   'input',
@@ -49,14 +48,12 @@ function applyDataProp(props: ElementProps, k: string, v: unknown): void {
   }
 }
 
-export function mapTagToNodeType(tag: string, props: ElementProps): string {
+export function mapTagToNodeType(tag: string): string {
   return tag === 'img' || tag === 'image'
     ? 'image'
-    : tag === 'slot'
-      ? props.kind ?? 'text'
-      : tag === 'span' || tag === 'p' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'text'
-        ? 'text'
-        : 'box'
+    : tag === 'span' || tag === 'p' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'text'
+      ? 'text'
+      : 'box'
 }
 
 const TEXT_STYLE_KEYS: (keyof StyleSpec)[] = [
@@ -68,7 +65,6 @@ const TEXT_STYLE_KEYS: (keyof StyleSpec)[] = [
   'letterSpacing',
   'textTransform',
   'textAlign',
-  'whiteSpace',
   'textOverflow',
   'WebkitLineClamp',
 ]
@@ -114,8 +110,6 @@ export function promoteTextBoxes(node: ElementNode | string): ElementNode | stri
         childProps.maxLines = node.props.maxLines
       if (node.props.uppercase !== undefined)
         childProps.uppercase = node.props.uppercase
-      if (node.props.font !== undefined)
-        childProps.font = node.props.font
       node.children = [
         {
           type: 'text',
@@ -199,7 +193,7 @@ export function parseTemplateHtml(html: string): ElementNode {
       applyDataProp(props, k, v)
     }
 
-    const nodeType = mapTagToNodeType(tag, props)
+    const nodeType = mapTagToNodeType(tag)
 
     const node: ElementNode = { type: nodeType, props, children: [] }
     stack[stack.length - 1]!.children.push(node)

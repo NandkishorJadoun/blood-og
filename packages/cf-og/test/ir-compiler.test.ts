@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   compileTreeToIR,
-  MANIFEST_MAGIC,
   parseBorder,
   parseColorRgba,
   parseFontFamilyList,
   parseInlineStyle,
   parseLinearGradient,
-  parseLineHeight,
   parseMargin,
   parsePadding,
   parsePx,
@@ -110,27 +108,6 @@ describe('cSS parsing helpers', () => {
       left: 24,
     })
     expect(parseMargin({ margin: 'auto' })).toEqual({ top: 0, right: 0, bottom: 0, left: 0 })
-  })
-
-  it('handles line-height edge cases', () => {
-    expect(parseLineHeight(undefined, 20)).toBe(25)
-    expect(parseLineHeight('normal', 20)).toBe(25)
-    expect(parseLineHeight('', 20)).toBe(25)
-    expect(parseLineHeight('1.5', 20)).toBe(30)
-    expect(parseLineHeight('4', 20)).toBe(80)
-    expect(parseLineHeight('150%', 20)).toBe(30)
-    expect(parseLineHeight('1.2em', 20)).toBe(24)
-    expect(parseLineHeight('4em', 20)).toBe(80)
-    expect(parseLineHeight('28px', 20)).toBe(28)
-    expect(parseLineHeight('2px', 20)).toBe(2)
-    expect(parseLineHeight('2PX ', 20)).toBe(2)
-    expect(parseLineHeight('0', 20)).toBe(0)
-    expect(parseLineHeight('0px', 20)).toBe(0)
-    expect(parseLineHeight('-10px', 20)).toBe(25)
-    expect(parseLineHeight('-1.5', 20)).toBe(25)
-    expect(parseLineHeight('invalid', 20)).toBe(25)
-    expect(parseLineHeight(1.5, 20)).toBe(30)
-    expect(parseLineHeight(36, 20)).toBe(36)
   })
 })
 
@@ -326,7 +303,6 @@ describe('hTML template parsing', () => {
 
     expect(tree.type).toBe('box')
     expect(tree.children).toHaveLength(1)
-    expect(MANIFEST_MAGIC).toBe(0x46474F42)
   })
 
   it('keeps flex-aligned text-bearing <div>s as boxes with an implicit child text node', () => {

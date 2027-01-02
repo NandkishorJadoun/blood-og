@@ -43,7 +43,6 @@ export interface StyleSpec {
   alignItems?: 'start' | 'flex-start' | 'center' | 'end' | 'flex-end' | 'stretch'
   justifyContent?: 'start' | 'flex-start' | 'center' | 'end' | 'flex-end' | 'space-between'
   flexGrow?: number
-  flexShrink?: number
   position?: 'relative' | 'absolute'
   x?: number | string
   y?: number | string
@@ -77,16 +76,12 @@ export interface ElementProps {
   name?: string
   id?: string
   slot?: string
-  kind?: string
-  font?: string
   sprite?: string
   style?: StyleSpec
   maxLines?: number
   ellipsis?: boolean
   uppercase?: boolean
   hideIfEmpty?: boolean
-  baselineOffset?: number
-  letterSpacingPx?: number
   x?: number
   y?: number
   width?: number
@@ -132,7 +127,7 @@ export interface RgbaImageInput {
   data: Uint8Array | ArrayBuffer
 }
 
-export type SlotValue = string | string[] | RgbaImageInput | number | null | undefined
+export type SlotValue = string | RgbaImageInput | number | null | undefined
 
 export interface RuntimeIRMeta {
   width?: number
