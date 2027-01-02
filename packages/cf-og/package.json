@@ -1,7 +1,7 @@
 {
   "name": "cf-og",
   "type": "module",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": false,
   "description": "Fast, standalone Open Graph PNG renderer for Cloudflare Workers with workers-og ergonomics, powered by Blood wasm32.",
   "license": "MIT",
