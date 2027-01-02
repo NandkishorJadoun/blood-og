@@ -713,4 +713,46 @@ describe('hTML template parsing', () => {
       width: '100px',
     })
   })
+
+  it('encodes style.letterSpacing into lsQ8 (clamped int16) and warns once on runtime style.lineHeight', () => {
+    const catalog = [
+      {
+        font: 'sans',
+        size: 20,
+        weight: 400,
+        lineHeight: 26,
+      },
+    ]
+    const tree = parseTemplateHtml(`
+      <div style="display:flex;flex-direction:column;width:400px;height:200px;">
+        <p id="px" style="font-family:sans;font-size:20px;letter-spacing:2px;">A</p>
+        <p id="em" style="font-family:sans;font-size:20px;letter-spacing:-0.05em;">B</p>
+        <p id="rem" style="font-family:sans;font-size:20px;letter-spacing:0.25rem;">C</p>
+        <p id="norm" style="font-family:sans;font-size:20px;letter-spacing:normal;line-height:normal;">D</p>
+        <p id="huge" style="font-family:sans;font-size:20px;letter-spacing:500px;">E</p>
+        <p id="lh1" style="font-family:sans;font-size:20px;line-height:1.8;">F</p>
+        <p id="lh2" style="font-family:sans;font-size:20px;line-height:1.8;">G</p>
+        <p id="lhInh" style="font-family:sans;font-size:20px;line-height:inherit;">H</p>
+      </div>
+    `)
+    const warnings: string[] = []
+    const ir = compileTreeToIR({
+      tree,
+      width: 400,
+      height: 200,
+      fontCatalog: catalog,
+      onWarning: msg => warnings.push(msg),
+    })
+    const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
+    const lsOf = (id: string) => dv.getInt16(32 + ir.nodeIndexByName[id]! * 64 + 52, true)
+    expect(lsOf('px')).toBe(512) // 2px * 256
+    expect(lsOf('em')).toBe(-256) // -0.05 * 20px = -1px * 256
+    expect(lsOf('rem')).toBe(1024) // 0.25 * 16px = 4px * 256
+    expect(lsOf('norm')).toBe(0)
+    expect(lsOf('huge')).toBe(32767) // clamped int16 max
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('runtime line-height "1.8" is ignored')
+    expect(warnings[0]).toContain('26px')
+    expect(warnings[0]).toContain('fonts.sans.lineHeight')
+  })
 })

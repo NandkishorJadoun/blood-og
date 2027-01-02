@@ -770,4 +770,39 @@ describe('imageResponse & Wasm renderer', () => {
       expect([decoded.pixels[0], decoded.pixels[1], decoded.pixels[2]]).toEqual([0x0F, 0x17, 0x2A])
     }
   })
+
+  it('applies runtime letter-spacing in Wasm rendering via lsQ8', () => {
+    const htmlRenderer = createHtmlRenderer({
+      wasm: wasmModule,
+      atlas,
+      meta,
+      maxWidth: 400,
+      maxHeight: 120,
+    })
+
+    const rightmostBrightX = (letterSpacing: string) => {
+      const res = htmlRenderer.render(
+        `<div style="display:flex;width:360px;height:60px;padding:10px;background:#000000;">
+          <p style="font-family:jakarta;font-size:25px;color:#ffffff;letter-spacing:${letterSpacing};">ABCDEF</p>
+        </div>`,
+        { width: 360, height: 60 },
+      )
+      const { width, height, pixels } = decodeRgbPng(res.png)
+      let maxX = -1
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const i = (y * width + x) * 3
+          if (pixels[i]! > 180 && pixels[i + 1]! > 180 && pixels[i + 2]! > 180 && x > maxX)
+            maxX = x
+        }
+      }
+      return maxX
+    }
+
+    const baseX = rightmostBrightX('normal')
+    const wideX = rightmostBrightX('12px')
+    expect(baseX).toBeGreaterThan(20)
+    // 5 gaps * 12px = ~60px wider
+    expect(wideX - baseX).toBeGreaterThan(45)
+  })
 })

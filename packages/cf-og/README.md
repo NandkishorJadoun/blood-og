@@ -100,7 +100,7 @@ The runtime compiler (`compileHtmlToRuntimeIR`) supports a focused, fast subset 
 
 ### Layout & Box Model
 - `display: flex` (default for boxes), `flex-direction` (`row` / `column`), `flex-wrap` (`nowrap` / `wrap`)
-- `gap`, `row-gap`, `column-gap`, `flex-grow`, `flex-shrink`
+- `gap`, `row-gap`, `column-gap`, `flex-grow`
 - `align-items` (`start`, `flex-start`, `center`, `end`, `flex-end`, `stretch`)
 - `justify-content` (`start`, `flex-start`, `center`, `end`, `flex-end`, `space-between`)
 - `position` (`relative`, `absolute`), `left`, `top`, `width`, `height`, `max-width`, `max-height` (units: `px`, `%`, `vw`, `vh`)
@@ -110,7 +110,7 @@ The runtime compiler (`compileHtmlToRuntimeIR`) supports a focused, fast subset 
 - `background-color`, `background` (root-level 2-stop `linear-gradient` with angle or `to <side/corner>`)
 - `color`, `opacity`, `border`, `border-width`, `border-color`, `border-radius`
 - Colors: `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `transparent`, `currentColor`, and all CSS Color Level 4 named keywords
-- `font-family` (including fallback lists like `"Inter", sans-serif`), `font-size` (snaps to nearest pre-baked slot with deduplicated warnings when unbaked), `font-weight`, `line-height` (unitless, `%`, `em`/`rem`, `px`, `normal`), `letter-spacing` (`px` / `em`)
+- `font-family` (including fallback lists like `"Inter", sans-serif`), `font-size` (snaps to nearest pre-baked slot with deduplicated warnings when unbaked), `font-weight`, `line-height` (uses pre-baked font slot `lineHeight`; configure via `cfOg({ fonts })`, warns once if overridden at runtime), `letter-spacing` (`px` / `em` / `rem` / `normal`; non-zero values override baked slot default)
 - `text-align` (`left`, `center`, `right`), `text-transform` (`none`, `uppercase`), `text-overflow: ellipsis`, `-webkit-line-clamp`
 
 ### Tags & Attributes

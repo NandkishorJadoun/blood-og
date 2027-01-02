@@ -355,10 +355,34 @@ export function compileTreeToIR({
     let staticStr = { off: 0, len: 0 }
     let fontSlot = 0
     let spriteIdx = NONE_U8
+    let lsQ8 = 0
     const baseOff = rootGrad ? rootGradAngle : 0
 
     if (kind === NODE_TEXT) {
       fontSlot = resolveNodeFont(style, item.inheritedFont, fontSizeCtx)
+      if (style.letterSpacing != null) {
+        const lsPx = parsePx(style.letterSpacing, 0, {
+          canvasW: width,
+          canvasH: height,
+          fontSize: nodeFontSize,
+          rootFontSize: 16,
+        })
+        if (Number.isFinite(lsPx) && lsPx !== 0) {
+          lsQ8 = Math.max(-32768, Math.min(32767, Math.round(lsPx * 256)))
+        }
+      }
+      if (style.lineHeight != null) {
+        const lhStr = String(style.lineHeight).trim()
+        const lhLow = lhStr.toLowerCase()
+        if (lhStr && lhLow !== 'normal' && lhLow !== 'inherit' && lhLow !== 'initial' && lhLow !== 'unset') {
+          const matched = fontCatalog[fontSlot]
+          emitWarning(
+            matched
+              ? `cf-og: runtime line-height "${lhStr}" is ignored; using baked font slot lineHeight (${matched.lineHeight}px). Configure fonts.${matched.font}.lineHeight in your cfOg() config instead.`
+              : `cf-og: runtime line-height "${lhStr}" is ignored; line-height comes from the baked font slot. Configure fonts.<name>.lineHeight in your cfOg() config instead.`,
+          )
+        }
+      }
       const slotName = props.slot ?? (props.name && el.children.length === 0
         ? props.name
         : null)
@@ -688,7 +712,7 @@ export function compileTreeToIR({
       borderRgba: border.rgba,
       opacity,
       spriteIdx,
-      lsQ8: 0,
+      lsQ8,
       baseOff,
       staticStrOff: staticStr.off,
       staticStrLen: staticStr.len,
