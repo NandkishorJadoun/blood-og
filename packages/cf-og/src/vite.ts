@@ -384,60 +384,28 @@ export function generateVirtualModuleSource(
   const atlasImport = JSON.stringify(toPosixPath(assets.atlasPath))
   const wasmImport = JSON.stringify(wasmModule)
   const metaLiteral = JSON.stringify(assets.meta, null, 2)
-
-  if (assets.templatePath) {
-    const templateImport = JSON.stringify(toPosixPath(assets.templatePath))
-    return `import wasm from ${wasmImport};
-import template from ${templateImport};
-import atlas from ${atlasImport};
-import {
-  ImageResponse as BaseImageResponse,
-  createHtmlRenderer,
-} from "cf-og";
-
-export const meta = ${metaLiteral};
-export { wasm, template, atlas };
-
-let _htmlRenderer;
-function getHtmlRenderer() {
-  return (_htmlRenderer ??= createHtmlRenderer({
-    wasm,
-    atlas,
-    template,
-    meta,
-    maxWidth: ${assets.maxWidth},
-    maxHeight: ${assets.maxHeight},
-  }));
-}
-export const renderer = {
-  memoryBytes: () => getHtmlRenderer().memoryBytes(),
-  render: (input, options) => getHtmlRenderer().render(input, options),
-};
-
-export class ImageResponse extends BaseImageResponse {
-  constructor(input, options = {}) {
-    super(input, { renderer: getHtmlRenderer(), ...options });
-  }
-}
-`
-  }
+  const templateImportLine = assets.templatePath
+    ? `import template from ${JSON.stringify(toPosixPath(assets.templatePath))};\n`
+    : ''
+  const exportedAssets = assets.templatePath ? 'wasm, template, atlas' : 'wasm, atlas'
+  const templateOptionLine = assets.templatePath ? '    template,\n' : ''
 
   return `import wasm from ${wasmImport};
-import atlas from ${atlasImport};
+${templateImportLine}import atlas from ${atlasImport};
 import {
   ImageResponse as BaseImageResponse,
   createHtmlRenderer,
 } from "cf-og";
 
 export const meta = ${metaLiteral};
-export { wasm, atlas };
+export { ${exportedAssets} };
 
 let _htmlRenderer;
 function getHtmlRenderer() {
   return (_htmlRenderer ??= createHtmlRenderer({
     wasm,
     atlas,
-    meta,
+${templateOptionLine}    meta,
     maxWidth: ${assets.maxWidth},
     maxHeight: ${assets.maxHeight},
   }));
