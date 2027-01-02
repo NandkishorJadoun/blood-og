@@ -86,7 +86,13 @@ export declare function buildFontAtlas(_: {
 }>;
 export declare function compileTemplate(_: TemplateSpec): Promise<CompiledAssets>;
 export declare function loadGoogleFont({ family, weight, text, cacheDir }: LoadGoogleFontOptions): Promise<Buffer>;
+export declare function parseColorRgba(_: string | number | number[] | null | undefined): number;
+export declare function parseInlineStyle(_: string): StyleSpec;
 export declare function parseSfntMetrics(_: Buffer): SfntMetrics;
+export declare function parseTemplateHtml(_: string): {
+  tree: ElementNode;
+  staticSvgs: string[];
+};
 export declare function woffToSfnt(_: Uint8Array | ArrayBuffer): Buffer;
 // #endregion
 
@@ -99,8 +105,5 @@ export { AtlasFontInfo }
 export { ElementNode }
 export { ElementProps }
 export { FontSlotSpec }
-export { parseColorRgba }
-export { parseInlineStyle }
-export { parseTemplateHtml }
 export { StyleSpec }
 // #endregion
