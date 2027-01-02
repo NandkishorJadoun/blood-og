@@ -24,6 +24,83 @@ fn blend_px(mut raw: [u8], off: u64, sr: u64, sg: u64, sb: u64, sa: u64) {
     raw[off + 2] = (((sb * sa + db * inv) * 257 + 32768) >> 16).to_u8()
 }
 
+// Blend disjoint fill + border subpixel coverages in one pass so opaque fill +
+// opaque border never leak dst through the inner anti-aliased seam.
+@overflow(wrap)
+fn blend_fill_and_border_px(
+    mut raw: [u8],
+    off: u64,
+    fr: u64,
+    fg: u64,
+    fb: u64,
+    fa_cov: u64,
+    br: u64,
+    bg: u64,
+    bb: u64,
+    ba_cov: u64,
+) {
+    if fa_cov == 0 {
+        blend_px(mut raw, off, br, bg, bb, ba_cov)
+        return
+    }
+    if ba_cov == 0 {
+        blend_px(mut raw, off, fr, fg, fb, fa_cov)
+        return
+    }
+    let sa = if fa_cov + ba_cov >= 255 { 255u64 } else { fa_cov + ba_cov }
+    let inv = 255 - sa
+    let pr = fr * fa_cov + br * ba_cov
+    let pg = fg * fa_cov + bg * ba_cov
+    let pb = fb * fa_cov + bb * ba_cov
+    let dr = raw[off].to_u64()
+    let dg = raw[off + 1].to_u64()
+    let db = raw[off + 2].to_u64()
+    raw[off] = (((pr + dr * inv) * 257 + 32768) >> 16).to_u8()
+    raw[off + 1] = (((pg + dg * inv) * 257 + 32768) >> 16).to_u8()
+    raw[off + 2] = (((pb + db * inv) * 257 + 32768) >> 16).to_u8()
+}
+
+priv fn pick_axis_border_color(
+    in_top: bool,
+    in_bot: bool,
+    in_left: bool,
+    in_right: bool,
+    dy_t: i64,
+    dy_b: i64,
+    dx_l: i64,
+    dx_r: i64,
+    bt: i64,
+    br: i64,
+    bb: i64,
+    bl: i64,
+    bt_rgba: u32,
+    br_rgba: u32,
+    bb_rgba: u32,
+    bl_rgba: u32,
+) -> u32 {
+    if in_top {
+        if in_left && dy_t * bl > dx_l * bt {
+            bl_rgba
+        } else if in_right && dy_t * br > dx_r * bt {
+            br_rgba
+        } else {
+            bt_rgba
+        }
+    } else if in_bot {
+        if in_left && dy_b * bl > dx_l * bb {
+            bl_rgba
+        } else if in_right && dy_b * br > dx_r * bb {
+            br_rgba
+        } else {
+            bb_rgba
+        }
+    } else if in_left {
+        bl_rgba
+    } else {
+        br_rgba
+    }
+}
+
 @overflow(wrap)
 fn draw_debug_box_rgb(
     mut raw: [u8],
@@ -144,21 +221,7 @@ priv fn draw_rounded_rect_rgb(
                     let dx_r = x1 - 1 - x
                     let in_left = bl > 0 && dx_l < bl
                     let in_right = br > 0 && dx_r < br
-                    let use_col = if in_top {
-                        if in_left && dy_t * bl > dx_l * bt {
-                            bl_rgba
-                        } else if in_right && dy_t * br > dx_r * bt {
-                            br_rgba
-                        } else {
-                            bt_rgba
-                        }
-                    } else if in_left && dy_b * bl > dx_l * bb {
-                        bl_rgba
-                    } else if in_right && dy_b * br > dx_r * bb {
-                        br_rgba
-                    } else {
-                        bb_rgba
-                    }
+                    let use_col = pick_axis_border_color(in_top, in_bot, in_left, in_right, dy_t, dy_b, dx_l, dx_r, bt, br, bb, bl, bt_rgba, br_rgba, bb_rgba, bl_rgba)
                     blend_px(
                         mut raw,
                         row + x.to_u64() * 3,
@@ -209,26 +272,44 @@ priv fn draw_rounded_rect_rgb(
         let dy_bot = y - (y1 - radius)
         let dy = if dy_top > 0 { dy_top } else if dy_bot > 0 { dy_bot } else { 0 }
 
+        let dy_t = y - y0
+        let dy_b = y1 - 1 - y
+        let in_flat_t = bt > 0 && dy_t < bt
+        let in_flat_b = bb > 0 && dy_b < bb
         if dy == 0 {
-            // Flat horizontal middle rows (fast path!)
-            for x in cx0..cx1 {
-                let dx_l = x - x0
-                let dx_r = x1 - 1 - x
-                if bl > 0 && dx_l < bl {
-                    blend_px(mut raw, row + x.to_u64() * 3, rgba_r(bl_rgba), rgba_g(bl_rgba), rgba_b(bl_rgba), bla)
-                } else if br > 0 && dx_r < br {
-                    blend_px(mut raw, row + x.to_u64() * 3, rgba_r(br_rgba), rgba_g(br_rgba), rgba_b(br_rgba), bra)
-                } else if do_fill {
-                    blend_px(mut raw, row + x.to_u64() * 3, fr, fg, fb, fa)
+            // Flat horizontal middle rows (also handles borders thicker than radius!)
+            if in_flat_t || in_flat_b {
+                for x in cx0..cx1 {
+                    let dx_l = x - x0
+                    let dx_r = x1 - 1 - x
+                    let in_left = bl > 0 && dx_l < bl
+                    let in_right = br > 0 && dx_r < br
+                    let use_col = pick_axis_border_color(in_flat_t, in_flat_b, in_left, in_right, dy_t, dy_b, dx_l, dx_r, bt, br, bb, bl, bt_rgba, br_rgba, bb_rgba, bl_rgba)
+                    blend_px(
+                        mut raw,
+                        row + x.to_u64() * 3,
+                        rgba_r(use_col),
+                        rgba_g(use_col),
+                        rgba_b(use_col),
+                        mul255(rgba_a(use_col), opacity),
+                    )
+                }
+            } else {
+                for x in cx0..cx1 {
+                    let dx_l = x - x0
+                    let dx_r = x1 - 1 - x
+                    if bl > 0 && dx_l < bl {
+                        blend_px(mut raw, row + x.to_u64() * 3, rgba_r(bl_rgba), rgba_g(bl_rgba), rgba_b(bl_rgba), bla)
+                    } else if br > 0 && dx_r < br {
+                        blend_px(mut raw, row + x.to_u64() * 3, rgba_r(br_rgba), rgba_g(br_rgba), rgba_b(br_rgba), bra)
+                    } else if do_fill {
+                        blend_px(mut raw, row + x.to_u64() * 3, fr, fg, fb, fa)
+                    }
                 }
             }
         } else {
             let dy_f = dy * 256
             let dy2 = dy_f * dy_f
-            let dy_t = y - y0
-            let dy_b = y1 - 1 - y
-            let in_flat_t = bt > 0 && dy_t < bt
-            let in_flat_b = bb > 0 && dy_b < bb
             let is_top = dy_top > 0
             for x in cx0..cx1 {
                 let dx_left = x0 + radius - 1 - x
@@ -237,10 +318,20 @@ priv fn draw_rounded_rect_rgb(
                 let off = row + x.to_u64() * 3
 
                 if dx == 0 {
-                    if in_flat_t {
-                        blend_px(mut raw, off, rgba_r(bt_rgba), rgba_g(bt_rgba), rgba_b(bt_rgba), bta)
-                    } else if in_flat_b {
-                        blend_px(mut raw, off, rgba_r(bb_rgba), rgba_g(bb_rgba), rgba_b(bb_rgba), bba)
+                    let dx_l = x - x0
+                    let dx_r = x1 - 1 - x
+                    let in_left = bl > 0 && dx_l < bl
+                    let in_right = br > 0 && dx_r < br
+                    if in_flat_t || in_flat_b || in_left || in_right {
+                        let use_col = pick_axis_border_color(in_flat_t, in_flat_b, in_left, in_right, dy_t, dy_b, dx_l, dx_r, bt, br, bb, bl, bt_rgba, br_rgba, bb_rgba, bl_rgba)
+                        blend_px(
+                            mut raw,
+                            off,
+                            rgba_r(use_col),
+                            rgba_g(use_col),
+                            rgba_b(use_col),
+                            mul255(rgba_a(use_col), opacity),
+                        )
                     } else if do_fill {
                         blend_px(mut raw, off, fr, fg, fb, fa)
                     }
@@ -248,49 +339,7 @@ priv fn draw_rounded_rect_rgb(
                     let d2 = dx * dx * 65536 + dy2
                     if d2 >= outer_hi {
                         // outside corner
-                    } else if !any_border {
-                        // fill only with SDF AA
-                        if do_fill {
-                            let cov = if d2 <= outer_lo {
-                                255u64
-                            } else if outer_span > 0 {
-                                (((outer_hi - d2) * 255) / outer_span).to_u64()
-                            } else {
-                                255u64
-                            }
-                            blend_px(mut raw, off, fr, fg, fb, mul255(fa, cov))
-                        }
-                    } else if is_uniform {
-                        // uniform border + optional fill with smooth outer and inner SDF AA
-                        let outer_cov = if d2 <= outer_lo {
-                            255u64
-                        } else if outer_span > 0 {
-                            (((outer_hi - d2) * 255) / outer_span).to_u64()
-                        } else {
-                            255u64
-                        }
-                        if r_inner <= 0 || d2 >= inner_hi {
-                            blend_px(mut raw, off, u_br, u_bg, u_bb, mul255(u_ba, outer_cov))
-                        } else if d2 <= inner_lo {
-                            if do_fill {
-                                blend_px(mut raw, off, fr, fg, fb, fa)
-                            }
-                        } else {
-                            let fill_cov = if inner_span > 0 {
-                                (((inner_hi - d2) * 255) / inner_span).to_u64()
-                            } else {
-                                0u64
-                            }
-                            if do_fill && fill_cov > 0 {
-                                blend_px(mut raw, off, fr, fg, fb, mul255(fa, fill_cov))
-                            }
-                            let border_cov = if outer_cov > fill_cov { outer_cov - fill_cov } else { 0 }
-                            if border_cov > 0 {
-                                blend_px(mut raw, off, u_br, u_bg, u_bb, mul255(u_ba, border_cov))
-                            }
-                        }
                     } else {
-                        // asymmetric / multi-color directional border corner (quarter-ellipse inner hole + miter split)
                         let outer_cov = if d2 <= outer_lo {
                             255u64
                         } else if outer_span > 0 {
@@ -298,67 +347,106 @@ priv fn draw_rounded_rect_rgb(
                         } else {
                             255u64
                         }
-                        let is_left = dx_left > 0
-                        let bx = if is_left { bl } else { br }
-                        let by = if is_top { bt } else { bb }
-                        if bx == 0 && by == 0 {
+                        if !any_border {
                             if do_fill {
                                 blend_px(mut raw, off, fr, fg, fb, mul255(fa, outer_cov))
                             }
-                        } else {
-                            let fill_cov = if bx >= radius || by >= radius {
-                                let inside = x >= x0 + bl && x < x1 - br && y >= y0 + bt && y < y1 - bb
-                                if inside { outer_cov } else { 0u64 }
+                        } else if is_uniform {
+                            if r_inner <= 0 || d2 >= inner_hi {
+                                blend_px(mut raw, off, u_br, u_bg, u_bb, mul255(u_ba, outer_cov))
+                            } else if d2 <= inner_lo {
+                                if do_fill {
+                                    blend_px(mut raw, off, fr, fg, fb, fa)
+                                }
                             } else {
-                                let rx = radius - bx
-                                let ry = radius - by
-                                let er = rx * ry * 256
-                                let half = (rx + ry) * 64
-                                let e_hi = (er + half) * (er + half)
-                                let e_lo = if er > half { (er - half) * (er - half) } else { 0 }
-                                let e_span = e_hi - e_lo
-                                let ux = dx * ry * 256
-                                let vy = dy * rx * 256
-                                let ed2 = ux * ux + vy * vy
-                                if ed2 >= e_hi {
-                                    0u64
-                                } else if ed2 <= e_lo {
-                                    outer_cov
-                                } else if e_span > 0 {
-                                    let raw_fc = (((e_hi - ed2) * 255) / e_span).to_u64()
-                                    if raw_fc < outer_cov { raw_fc } else { outer_cov }
+                                let fill_cov = if inner_span > 0 {
+                                    (((inner_hi - d2) * 255) / inner_span).to_u64()
                                 } else {
                                     0u64
                                 }
-                            }
-                            if do_fill && fill_cov > 0 {
-                                blend_px(mut raw, off, fr, fg, fb, mul255(fa, fill_cov))
-                            }
-                            let border_cov = if outer_cov > fill_cov { outer_cov - fill_cov } else { 0 }
-                            if border_cov > 0 {
-                                let cx_rgba = if is_left { bl_rgba } else { br_rgba }
-                                let cy_rgba = if is_top { bt_rgba } else { bb_rgba }
-                                let ex = if is_left { x - x0 } else { x1 - 1 - x }
-                                let ey = if is_top { dy_t } else { dy_b }
-                                let side_rgba = if bx == 0 {
-                                    cy_rgba
-                                } else if by == 0 {
-                                    cx_rgba
-                                } else if cy_rgba == cx_rgba {
-                                    cy_rgba
-                                } else if ey * bx <= ex * by {
-                                    cy_rgba
-                                } else {
-                                    cx_rgba
-                                }
-                                blend_px(
+                                let border_cov = if outer_cov > fill_cov { outer_cov - fill_cov } else { 0 }
+                                let eff_fa_cov = if do_fill { mul255(fa, fill_cov) } else { 0u64 }
+                                blend_fill_and_border_px(
                                     mut raw,
                                     off,
-                                    rgba_r(side_rgba),
-                                    rgba_g(side_rgba),
-                                    rgba_b(side_rgba),
-                                    mul255(mul255(rgba_a(side_rgba), opacity), border_cov),
+                                    fr,
+                                    fg,
+                                    fb,
+                                    eff_fa_cov,
+                                    u_br,
+                                    u_bg,
+                                    u_bb,
+                                    mul255(u_ba, border_cov),
                                 )
+                            }
+                        } else {
+                            // asymmetric / multi-color directional border corner (quarter-ellipse inner hole + miter split)
+                            let is_left = dx_left > 0
+                            let bx = if is_left { bl } else { br }
+                            let by = if is_top { bt } else { bb }
+                            if bx == 0 && by == 0 {
+                                if do_fill {
+                                    blend_px(mut raw, off, fr, fg, fb, mul255(fa, outer_cov))
+                                }
+                            } else {
+                                let fill_cov = if bx >= radius || by >= radius {
+                                    let inside = x >= x0 + bl && x < x1 - br && y >= y0 + bt && y < y1 - bb
+                                    if inside { outer_cov } else { 0u64 }
+                                } else {
+                                    let rx = radius - bx
+                                    let ry = radius - by
+                                    let er = rx * ry * 256
+                                    let half = (rx + ry) * 64
+                                    let e_hi = (er + half) * (er + half)
+                                    let e_lo = if er > half { (er - half) * (er - half) } else { 0 }
+                                    let e_span = e_hi - e_lo
+                                    let ux = dx * ry * 256
+                                    let vy = dy * rx * 256
+                                    let ed2 = ux * ux + vy * vy
+                                    if ed2 >= e_hi {
+                                        0u64
+                                    } else if ed2 <= e_lo {
+                                        outer_cov
+                                    } else if e_span > 0 {
+                                        let raw_fc = (((e_hi - ed2) * 255) / e_span).to_u64()
+                                        if raw_fc < outer_cov { raw_fc } else { outer_cov }
+                                    } else {
+                                        0u64
+                                    }
+                                }
+                                let border_cov = if outer_cov > fill_cov { outer_cov - fill_cov } else { 0 }
+                                let eff_fa_cov = if do_fill { mul255(fa, fill_cov) } else { 0u64 }
+                                if border_cov > 0 {
+                                    let cx_rgba = if is_left { bl_rgba } else { br_rgba }
+                                    let cy_rgba = if is_top { bt_rgba } else { bb_rgba }
+                                    let ex = if is_left { x - x0 } else { x1 - 1 - x }
+                                    let ey = if is_top { dy_t } else { dy_b }
+                                    let side_rgba = if bx == 0 {
+                                        cy_rgba
+                                    } else if by == 0 {
+                                        cx_rgba
+                                    } else if cy_rgba == cx_rgba {
+                                        cy_rgba
+                                    } else if ey * bx <= ex * by {
+                                        cy_rgba
+                                    } else {
+                                        cx_rgba
+                                    }
+                                    blend_fill_and_border_px(
+                                        mut raw,
+                                        off,
+                                        fr,
+                                        fg,
+                                        fb,
+                                        eff_fa_cov,
+                                        rgba_r(side_rgba),
+                                        rgba_g(side_rgba),
+                                        rgba_b(side_rgba),
+                                        mul255(mul255(rgba_a(side_rgba), opacity), border_cov),
+                                    )
+                                } else if eff_fa_cov > 0 {
+                                    blend_px(mut raw, off, fr, fg, fb, eff_fa_cov)
+                                }
                             }
                         }
                     }

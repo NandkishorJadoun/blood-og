@@ -44,10 +44,27 @@ describe('cSS parsing helpers', () => {
     expect(parseColorRgba('hsl(240 100% 50% / 50%)')).toBe(0x80FF0000)
     expect(parseColorRgba('HSL(120DEG 100% 50%)')).toBe(0xFF00FF00)
     expect(parseColorRgba('hsl(0, 150%, -10%)')).toBe(0xFF000000)
-    expect(parseColorRgba('hsl(0, 0, 100)')).toBe(0xFFFFFFFF)
+    expect(parseColorRgba('hsl(0 0 100)')).toBe(0xFFFFFFFF)
+    expect(() => parseColorRgba('hsl(0, 0, 100)')).toThrow(/Unsupported color value/)
     expect(() => parseColorRgba('hsl(120, 50%)')).toThrow(/Unsupported color value/)
     expect(() => parseColorRgba('hsl(120px, 50%, 50%)')).toThrow(/Unsupported color value/)
     expect(() => parseColorRgba('hsl(120, 50%, 50%, 0.5, 1)')).toThrow(/Unsupported color value/)
+    expect(() => parseColorRgba('rgb(50px%, 0%, 0%)')).toThrow(/Unsupported color value/)
+    expect(() => parseColorRgba('rgba(255, 0, 0, 0.5, garbage)')).toThrow(/Unsupported color value/)
+    expect(() => parseColorRgba('rgb(255/0/0)')).toThrow(/Unsupported color value/)
+    expect(() => parseColorRgba('__proto__')).toThrow(/Unsupported color value/)
+    expect(parseBorder({ border: '2px solid __proto__' })).toEqual({
+      top: { width: 2, rgba: 0 },
+      right: { width: 2, rgba: 0 },
+      bottom: { width: 2, rgba: 0 },
+      left: { width: 2, rgba: 0 },
+    })
+    expect(parseBorder({ border: '2px solid' }, '#ffffff')).toEqual({
+      top: { width: 2, rgba: 0xFFFFFFFF },
+      right: { width: 2, rgba: 0xFFFFFFFF },
+      bottom: { width: 2, rgba: 0xFFFFFFFF },
+      left: { width: 2, rgba: 0xFFFFFFFF },
+    })
 
     expect(parseLinearGradient('linear-gradient(90deg, hsl(0, 100%, 50%), hsla(240, 100%, 50%, 0.5))')).toEqual({
       angle: 90,
@@ -729,6 +746,33 @@ describe('hTML template parsing', () => {
     const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
     const o = 32 + ir.nodeIndexByName.grow! * 80
     expect(dv.getInt16(o + 24, true)).toBe(246)
+  })
+
+  it('uses child fontSize/color and margins for content-box flexGrow water-fill', () => {
+    // innerW = 300
+    // fixed sibling: content-box width=100, font-size=32px, padding=1em (32px each side), border=0.5em (16px each side)
+    //   => outer = 100 + 64 + 32 = 196
+    // remaining = 104 -> grow sibling maxW = 104
+    const tree = parseTemplateHtml(`
+      <div style="display:flex;flex-direction:row;width:300px;height:100px;font-size:16px;color:transparent;">
+        <div style="box-sizing:content-box;width:100px;font-size:32px;color:#fff;padding:1em;border:0.5em solid currentColor;height:20px;"></div>
+        <div id="grow" style="flex-grow:1;height:20px;"></div>
+      </div>
+    `)
+    const ir = compileTreeToIR({ tree, width: 300, height: 100 })
+    const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
+    expect(dv.getInt16(32 + ir.nodeIndexByName.grow! * 80 + 24, true)).toBe(104)
+
+    // margin + maxWidth on first growing sibling: outer cap = 40 + 20 = 60, leaving 60 for second sibling
+    const mTree = parseTemplateHtml(`
+      <div style="display:flex;flex-direction:row;width:120px;height:40px;">
+        <div style="flex-grow:1;max-width:40px;margin:0 10px;height:20px;"></div>
+        <div id="g2" style="flex-grow:1;height:20px;"></div>
+      </div>
+    `)
+    const mIr = compileTreeToIR({ tree: mTree, width: 120, height: 40 })
+    const mdv = new DataView(mIr.manifest.buffer, mIr.manifest.byteOffset, mIr.manifest.byteLength)
+    expect(mdv.getInt16(32 + mIr.nodeIndexByName.g2! * 80 + 24, true)).toBe(60)
   })
 
   it('propagates parentW to unconstrained flex-wrap rows inside a column parent', () => {

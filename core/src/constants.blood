@@ -60,5 +60,5 @@ const ELLIPSIS_CP: u32 = 0x2026u32
 
 // Scratch layout strides (in u32 elements)
 const LAY_STRIDE: u64 = 8   // x, y, w, h, visible, font_slot, line_count, content_w
-const STY_STRIDE: u64 = 5   // fg, bg, border, opacity_and_vis, sprite_idx
+const STY_STRIDE: u64 = 4   // fg, bg, opacity_and_vis, sprite_idx
 const SLT_STRIDE: u64 = 3   // kind, data_off, data_len

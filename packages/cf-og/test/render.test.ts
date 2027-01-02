@@ -1003,6 +1003,65 @@ describe('imageResponse & Wasm renderer', () => {
     expect(pxAt(dirImgDecoded, 20, 38)).toEqual([0, 0, 255]) // bottom border
     expect(pxAt(dirImgDecoded, 20, 1)).toEqual([0, 255, 0]) // no top border
 
+    // Borders thicker than border-radius (including border-radius: 1px) keep all four strips intact
+    const thinRadiusRes = renderer.render(
+      '<div style="width:100px;height:60px;border-radius:1px;border:4px solid #ff0000;background:#0000ff;"></div>',
+      {
+        width: 100,
+        height: 60,
+      },
+    )
+    const thinRadiusImg = decodeRgbPng(thinRadiusRes.png)
+    expect(pxAt(thinRadiusImg, 50, 1)).toEqual([255, 0, 0])
+    expect(pxAt(thinRadiusImg, 50, 58)).toEqual([255, 0, 0])
+    expect(pxAt(thinRadiusImg, 1, 30)).toEqual([255, 0, 0])
+    expect(pxAt(thinRadiusImg, 98, 30)).toEqual([255, 0, 0])
+    expect(pxAt(thinRadiusImg, 50, 30)).toEqual([0, 0, 255])
+
+    const thickTopRes = renderer.render(
+      '<div style="width:100px;height:80px;border-radius:6px;border-top:20px solid #ff0000;background:#0000ff;"></div>',
+      {
+        width: 100,
+        height: 80,
+      },
+    )
+    const thickTopImg = decodeRgbPng(thickTopRes.png)
+    expect(pxAt(thickTopImg, 50, 12)).toEqual([255, 0, 0]) // inside y = 6..19 band
+    expect(pxAt(thickTopImg, 50, 30)).toEqual([0, 0, 255])
+
+    const thickLeftRes = renderer.render(
+      '<div style="width:100px;height:80px;border-radius:20px;border-left:25px solid #ff0000;border-top:4px solid #00ff00;background:#0000ff;"></div>',
+      {
+        width: 100,
+        height: 80,
+      },
+    )
+    const thickLeftImg = decodeRgbPng(thickLeftRes.png)
+    expect(pxAt(thickLeftImg, 22, 10)).toEqual([255, 0, 0]) // no blue notch in corner rows
+
+    // Inner AA seam between opaque rounded fill and opaque border must not leak contrasting background
+    const seamRes = renderer.render(
+      '<div style="width:120px;height:80px;background:#00ff00;"><div style="width:120px;height:80px;background:#ffffff;border-radius:24px;border:4px solid #000000;"></div></div>',
+      {
+        width: 120,
+        height: 80,
+      },
+    )
+    const seamImg = decodeRgbPng(seamRes.png)
+    // Check inner border ring pixels (around radius 20 inside the TL corner): R, G, B should stay neutral (no green leak)
+    for (let y = 4; y < 24; y++) {
+      for (let x = 4; x < 24; x++) {
+        const dx = 23 - x
+        const dy = 23 - y
+        const dist = Math.hypot(dx, dy)
+        if (dist > 17 && dist < 21.5) {
+          const [r, g, b] = pxAt(seamImg, x, y)
+          expect(g).toBe(r)
+          expect(b).toBe(r)
+        }
+      }
+    }
+
     // text-transform: uppercase maps Latin-1 lowercase accents (é -> É)
     const upperLower = renderer.render(
       '<div style="display:flex;width:120px;height:60px;padding:8px;background:#000000;"><p style="font-family:jakarta;font-size:25px;color:#ffffff;text-transform:uppercase;">é</p></div>',

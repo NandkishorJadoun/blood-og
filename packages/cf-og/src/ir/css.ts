@@ -175,7 +175,9 @@ export function parseColorRgba(input: string | number | number[] | null | undefi
   const s = String(input).trim().toLowerCase()
   if (!s || s === 'none' || s === 'transparent')
     return 0
-  const named = NAMED_COLORS[s]
+  const named = Object.hasOwn(NAMED_COLORS, s)
+    ? NAMED_COLORS[s]
+    : undefined
   if (named !== undefined) {
     return packRgba((named >>> 16) & 0xFF, (named >>> 8) & 0xFF, named & 0xFF, 255)
   }
@@ -216,7 +218,37 @@ export function parseColorRgba(input: string | number | number[] | null | undefi
       )
     }
   }
+  const splitFuncArgs = (raw: string): string[] | null => {
+    const trimmed = raw.trim()
+    if (!trimmed)
+      return null
+    if (trimmed.includes(',')) {
+      if (trimmed.includes('/'))
+        return null
+      const parts = trimmed.split(',').map(p => p.trim())
+      if (parts.some(p => !p) || (parts.length !== 3 && parts.length !== 4))
+        return null
+      return parts
+    }
+    const slashParts = trimmed.split('/')
+    if (slashParts.length > 2)
+      return null
+    const left = slashParts[0]!.trim().split(/\s+/).filter(Boolean)
+    if (left.length !== 3)
+      return null
+    if (slashParts.length === 2) {
+      const alpha = slashParts[1]!.trim()
+      if (!alpha || /\s/.test(alpha))
+        return null
+      return [...left, alpha]
+    }
+    return left
+  }
+  const numRe = /^-?(?:\d+(?:\.\d*)?|\.\d+)$/
+  const pctOrNumRe = /^-?(?:\d+(?:\.\d*)?|\.\d+)%?$/
   const parseAlpha = (tok: string): number => {
+    if (!pctOrNumRe.test(tok))
+      throw new TypeError(`Unsupported color value: "${input}"`)
     const val = tok.endsWith('%')
       ? Number.parseFloat(tok.slice(0, -1)) / 100
       : Number(tok)
@@ -226,16 +258,20 @@ export function parseColorRgba(input: string | number | number[] | null | undefi
   }
   const m = s.match(/^rgba?\(([^)]+)\)$/)
   if (m) {
-    const rawParts = m[1]!.trim().split(/[,\s/]+/).filter(Boolean)
-    if (rawParts.length < 3)
+    const rawParts = splitFuncArgs(m[1]!)
+    if (!rawParts)
       throw new Error(`Unsupported color value: "${input}"`)
     const parseChannel = (tok: string): number => {
+      if (!pctOrNumRe.test(tok))
+        throw new TypeError(`Unsupported color value: "${input}"`)
       if (tok.endsWith('%')) {
         const n = Number.parseFloat(tok.slice(0, -1))
         if (!Number.isFinite(n))
           throw new TypeError(`Unsupported color value: "${input}"`)
         return (n / 100) * 255
       }
+      if (!numRe.test(tok))
+        throw new TypeError(`Unsupported color value: "${input}"`)
       const n = Number(tok)
       if (!Number.isFinite(n))
         throw new TypeError(`Unsupported color value: "${input}"`)
@@ -251,8 +287,10 @@ export function parseColorRgba(input: string | number | number[] | null | undefi
   }
   const hm = s.match(/^hsla?\(([^)]+)\)$/)
   if (hm) {
-    const rawParts = hm[1]!.trim().split(/[,\s/]+/).filter(Boolean)
-    if (rawParts.length < 3 || rawParts.length > 4)
+    const body = hm[1]!.trim()
+    const isComma = body.includes(',')
+    const rawParts = splitFuncArgs(body)
+    if (!rawParts)
       throw new Error(`Unsupported color value: "${input}"`)
     const hueMatch = rawParts[0]!.match(/^(-?(?:\d+(?:\.\d*)?|\.\d+))(deg|turn|rad|grad)?$/)
     if (!hueMatch)
@@ -269,10 +307,11 @@ export function parseColorRgba(input: string | number | number[] | null | undefi
       hDeg *= 0.9
     const h = ((hDeg % 360) + 360) % 360
     const parsePct = (tok: string): number => {
-      const mPct = tok.match(/^(-?(?:\d+(?:\.\d*)?|\.\d+))%?$/)
-      if (!mPct)
+      if (isComma && !tok.endsWith('%'))
         throw new TypeError(`Unsupported color value: "${input}"`)
-      const n = Number.parseFloat(mPct[1]!)
+      if (!pctOrNumRe.test(tok))
+        throw new TypeError(`Unsupported color value: "${input}"`)
+      const n = Number.parseFloat(tok)
       if (!Number.isFinite(n))
         throw new TypeError(`Unsupported color value: "${input}"`)
       return Math.max(0, Math.min(100, n)) / 100
@@ -492,23 +531,12 @@ function parseBoxSides(
       = typeof shorthand === 'number'
         ? [shorthand]
         : String(shorthand).trim().split(/\s+/).map(p => parsePx(p, 0, ctx))
-    if (parts.length === 1) {
-      top = right = bottom = left = parts[0]!
-    }
-    else if (parts.length === 2) {
-      top = bottom = parts[0]!
-      right = left = parts[1]!
-    }
-    else if (parts.length === 3) {
-      top = parts[0]!
-      right = left = parts[1]!
-      bottom = parts[2]!
-    }
-    else if (parts.length >= 4) {
-      top = parts[0]!
-      right = parts[1]!
-      bottom = parts[2]!
-      left = parts[3]!
+    const expanded = expandFourValues(parts)
+    if (expanded) {
+      top = expanded[0]
+      right = expanded[1]
+      bottom = expanded[2]
+      left = expanded[3]
     }
   }
   if (x != null) {
@@ -694,7 +722,7 @@ function parseBorderShorthand(
     else if (
       low === 'currentcolor'
       || low === 'transparent'
-      || low in NAMED_COLORS
+      || Object.hasOwn(NAMED_COLORS, low)
       || /^(?:rgba?|hsla?)\([^)]+\)$/i.test(low)
       || /^#[0-9a-f]{3,8}$/i.test(low)
     ) {
@@ -716,6 +744,7 @@ export function parseBorder(
 ): BorderSpec {
   const widths: [number, number, number, number] = [0, 0, 0, 0]
   const rgbas: [number, number, number, number] = [0, 0, 0, 0]
+  const hasColor: [boolean, boolean, boolean, boolean] = [false, false, false, false]
   const hidden: [boolean, boolean, boolean, boolean] = [false, false, false, false]
 
   if (style.border != null) {
@@ -725,6 +754,7 @@ export function parseBorder(
     }
     if (parsed.rgba !== undefined) {
       rgbas[0] = rgbas[1] = rgbas[2] = rgbas[3] = parsed.rgba
+      hasColor[0] = hasColor[1] = hasColor[2] = hasColor[3] = true
     }
     if (parsed.hidden !== undefined) {
       hidden[0] = hidden[1] = hidden[2] = hidden[3] = parsed.hidden
@@ -753,6 +783,7 @@ export function parseBorder(
       rgbas[1] = expanded[1]
       rgbas[2] = expanded[2]
       rgbas[3] = expanded[3]
+      hasColor[0] = hasColor[1] = hasColor[2] = hasColor[3] = true
     }
   }
 
@@ -810,26 +841,40 @@ export function parseBorder(
       const parsed = parseBorderShorthand(String(s.shorthand), currentColor, ctx)
       if (parsed.width !== undefined)
         widths[i] = parsed.width
-      if (parsed.rgba !== undefined)
+      if (parsed.rgba !== undefined) {
         rgbas[i] = parsed.rgba
+        hasColor[i] = true
+      }
       if (parsed.hidden !== undefined)
         hidden[i] = parsed.hidden
     }
     if (s.width != null)
       widths[i] = parsePx(s.width, widths[i], ctx)
-    if (s.color != null)
+    if (s.color != null) {
       rgbas[i] = resolveBorderColor(String(s.color), currentColor)
+      hasColor[i] = true
+    }
     if (s.style != null)
       hidden[i] = isHiddenBorderStyle(s.style)
   }
 
+  const defaultRgba = currentColor
+    ? parseColorRgba(currentColor)
+    : 0
   const clampW = (v: number): number => Math.max(0, Math.min(255, Math.round(v)))
-  const makeSide = (i: 0 | 1 | 2 | 3): BorderSide => ({
-    width: hidden[i]
+  const makeSide = (i: 0 | 1 | 2 | 3): BorderSide => {
+    const w = hidden[i]
       ? 0
-      : clampW(widths[i]),
-    rgba: rgbas[i],
-  })
+      : clampW(widths[i])
+    return {
+      width: w,
+      rgba: hasColor[i]
+        ? rgbas[i]
+        : (w > 0
+            ? defaultRgba
+            : 0),
+    }
+  }
 
   return {
     top: makeSide(0),

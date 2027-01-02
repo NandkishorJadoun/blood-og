@@ -592,11 +592,28 @@ export function compileTreeToIR({
             flowCount++
             const m = kidMargins[i]!
             const kg = Number(ks.flexGrow ?? 0)
+            const kidFontSizeCtx: PxContext = {
+              canvasW: width,
+              canvasH: height,
+              refSize: nodeFontSize,
+              fontSize: nodeFontSize,
+              rootFontSize: 16,
+            }
+            const kidFontSize = ks.fontSize != null
+              ? parsePx(ks.fontSize, nodeFontSize, kidFontSizeCtx)
+              : nodeFontSize
+            const rawKidColor = ks.color
+            const kidColorLow = rawKidColor != null
+              ? String(rawKidColor).trim().toLowerCase()
+              : ''
+            const kidColor = !rawKidColor || kidColorLow === 'currentcolor' || kidColorLow === 'inherit'
+              ? fgColor
+              : String(rawKidColor)
             const kidCtx: PxContext = {
               canvasW: width,
               canvasH: height,
               refSize: innerW,
-              fontSize: nodeFontSize,
+              fontSize: kidFontSize,
               rootFontSize: 16,
             }
             const rawKw = Math.round(parsePx(ks.width ?? kid.props?.width, 0, kidCtx))
@@ -605,7 +622,7 @@ export function compileTreeToIR({
             let extraKW = 0
             if (kidIsContentBox) {
               const kp = parsePadding(ks, kidCtx)
-              const kb = parseBorder(ks, fgColor, kidCtx)
+              const kb = parseBorder(ks, kidColor, kidCtx)
               const kbl = kb.left.width > 0 && (kb.left.rgba >>> 24) > 0
                 ? kb.left.width
                 : 0
@@ -626,7 +643,9 @@ export function compileTreeToIR({
               growCandidates.push({
                 idx: i,
                 kg,
-                maxW: kMaxW,
+                maxW: kMaxW > 0
+                  ? kMaxW + m.left + m.right
+                  : 0,
               })
             }
             else if (kw > 0) {

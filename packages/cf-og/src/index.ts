@@ -225,7 +225,7 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
     maxBandCount * worstCaseBandOut,
   ) + OUT_CAP_EXTRA
   let outCap = Math.min(maxOutCap, INITIAL_OUT_CAP)
-  const scratchU32 = Math.max(128, maxNodes * 13 + maxBandCount + maxSlots * 3)
+  const scratchU32 = Math.max(128, maxNodes * 12 + maxBandCount + maxSlots * 3)
 
   const instance = new WebAssembly.Instance(wasmModule, {})
   const e = instance.exports as unknown as BloodOgWasmExports
