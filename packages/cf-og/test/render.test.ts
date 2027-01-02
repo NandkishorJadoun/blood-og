@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url'
 import zlib from 'node:zlib'
 import { describe, expect, it, vi } from 'vitest'
 import { createHtmlRenderer, ImageResponse } from '../dist/index.js'
+import { compileHtmlToRuntimeIR } from '../src/ir-compiler.js'
+import { NODE_IMAGE, NODE_TEXT } from '../src/ir/constants.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const wasmPath = path.resolve(__dirname, '../dist/cf_og.wasm')
@@ -638,5 +640,134 @@ describe('imageResponse & Wasm renderer', () => {
     }
     expect(rightPaddingSpill).toBe(0)
     expect(secondLineBright).toBeGreaterThan(20)
+  })
+
+  it('guards out-of-range font_slot and NODE_IMAGE slot_idx in Wasm without crashing or reading OOB', () => {
+    const width = 64
+    const height = 48
+    const bandHeight = 16
+    const compiled = compileHtmlToRuntimeIR(
+      `<div style="display:flex;width:64px;height:48px;background:#0f172a;">
+        <p style="font-family:jakarta;font-size:25px;color:#f8fafc;">Oops</p>
+        <img width="16" height="16" />
+      </div>`,
+      {
+        meta,
+        width,
+        height,
+        bandHeight,
+        solidBg: true,
+      },
+    )
+    const manifest = new Uint8Array(compiled.manifest)
+    const dv = new DataView(manifest.buffer, manifest.byteOffset, manifest.byteLength)
+    const nodeCount = dv.getUint16(12, true)
+    const nodesBase = dv.getUint32(24, true)
+    const fontCount = new DataView(atlas.buffer, atlas.byteOffset, atlas.byteLength).getUint16(6, true)
+
+    // Test both exact boundary (font_count / slot_count) and far-OOB index (65000, != NONE_U16).
+    for (const [badFontSlot, badSlotIdx] of [
+      [fontCount, 0],
+      [65000, 65000],
+    ] as const) {
+      let patchedText = false
+      let patchedImage = false
+      for (let i = 0; i < nodeCount; i++) {
+        const no = nodesBase + i * 64
+        const kind = manifest[no]
+        if (kind === NODE_TEXT) {
+          dv.setUint16(no + 14, badFontSlot, true)
+          patchedText = true
+        }
+        else if (kind === NODE_IMAGE) {
+          dv.setUint16(no + 8, badSlotIdx, true)
+          patchedImage = true
+        }
+      }
+      expect(patchedText).toBe(true)
+      expect(patchedImage).toBe(true)
+
+      const instance = new WebAssembly.Instance(wasmModule, {})
+      const e = instance.exports as unknown as {
+        memory: WebAssembly.Memory
+        __wasm_call_ctors?: () => void
+        blood_alloc: (size: number, align: number) => number
+        og_init_crc_table: (ptr: number, len: number) => void
+        og_render: (
+          rawPtr: number,
+          rawLen: number,
+          tplPtr: number,
+          tplLen: number,
+          atlasPtr: number,
+          atlasLen: number,
+          manifestPtr: number,
+          manifestLen: number,
+          payloadPtr: number,
+          payloadLen: number,
+          outPtr: number,
+          outLen: number,
+          crcPtr: number,
+          crcLen: number,
+          hashPtr: number,
+          hashLen: number,
+          scratchPtr: number,
+          scratchLen: number,
+          bandBufPtr: number,
+          bandBufLen: number,
+        ) => number
+      }
+      e.__wasm_call_ctors?.()
+      const alloc = (bytes: number) => e.blood_alloc(Math.max(16, bytes), 16) >>> 0
+      const rawLen = width * height * 3
+      const bandBufLen = bandHeight * (width * 3 + 1)
+      const outCap = Math.ceil(rawLen * 1.16) + 1024
+      const scratchU32 = 128 + nodeCount * 13 + Math.ceil(height / bandHeight)
+      const rawPtr = alloc(rawLen)
+      const tplPtr = alloc(16)
+      const atlasPtr = alloc(atlas.length)
+      const manifestPtr = alloc(manifest.length)
+      const payloadPtr = alloc(compiled.payload.length)
+      const outPtr = alloc(outCap)
+      const crcPtr = alloc(256 * 4)
+      const hashPtr = alloc(8192 * 4)
+      const scratchPtr = alloc(scratchU32 * 4)
+      const bandBufPtr = alloc(bandBufLen)
+
+      new Uint8Array(e.memory.buffer, atlasPtr, atlas.length).set(atlas)
+      new Uint8Array(e.memory.buffer, manifestPtr, manifest.length).set(manifest)
+      new Uint8Array(e.memory.buffer, payloadPtr, compiled.payload.length).set(compiled.payload)
+      e.og_init_crc_table(crcPtr, 256)
+
+      const len = e.og_render(
+        rawPtr,
+        rawLen,
+        tplPtr,
+        0,
+        atlasPtr,
+        atlas.length,
+        manifestPtr,
+        manifest.length,
+        payloadPtr,
+        compiled.payload.length,
+        outPtr,
+        outCap,
+        crcPtr,
+        256,
+        hashPtr,
+        8192,
+        scratchPtr,
+        scratchU32,
+        bandBufPtr,
+        bandBufLen,
+      ) >>> 0
+
+      expect(len).toBeGreaterThan(0)
+      expect(len).not.toBe(0xFFFFFFFF)
+      const png = new Uint8Array(e.memory.buffer, outPtr, len)
+      const decoded = decodeRgbPng(png)
+      expect(decoded.width).toBe(width)
+      expect(decoded.height).toBe(height)
+      expect([decoded.pixels[0], decoded.pixels[1], decoded.pixels[2]]).toEqual([0x0F, 0x17, 0x2A])
+    }
   })
 })

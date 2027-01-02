@@ -453,9 +453,10 @@ pub fn og_render(
             }
         } else if kind == NODE_IMAGE {
             let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
+            let valid_slot = slot_idx != NONE_U16 && slot_idx < slot_count
             let spr_idx = sty_get(scratch, sty_base, ni, 4).to_u64()
             let spr_cnt = rd_u16_le(atlas, 20).to_u64()
-            let mut_ok = if slot_idx != NONE_U16 {
+            let mut_ok = if valid_slot {
                 let sk = scratch[slt_base + slot_idx * SLT_STRIDE]
                 let sl = scratch[slt_base + slot_idx * SLT_STRIDE + 2].to_u64()
                 if sk == PSLOT_RGBA.to_u32() && sl >= 4 {
@@ -473,11 +474,11 @@ pub fn og_render(
                 lay_set(mut scratch, ni, 3, 0)
                 lay_set(mut scratch, ni, 4, 0)
             } else {
-                let (nat_w, nat_h) = if slot_idx != NONE_U16 && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_RGBA.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 4u32 {
+                let (nat_w, nat_h) = if valid_slot && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_RGBA.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 4u32 {
                     let doff = scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()
                     (rd_u16_le(payload, doff).to_i64(), rd_u16_le(payload, doff + 2).to_i64())
                 } else {
-                    let eff_spr = if slot_idx != NONE_U16 && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_SPRITE.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 2u32 {
+                    let eff_spr = if valid_slot && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_SPRITE.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 2u32 {
                         rd_u16_le(payload, scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()).to_u64()
                     } else {
                         spr_idx
@@ -1095,8 +1096,9 @@ pub fn og_render(
                 }
             } else if kind == NODE_IMAGE {
                 let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
+                let valid_slot = slot_idx != NONE_U16 && slot_idx < slot_count
                 let spr_cnt = rd_u16_le(atlas, 20).to_u64()
-                if slot_idx != NONE_U16 && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_RGBA.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 4u32 {
+                if valid_slot && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_RGBA.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 4u32 {
                     let doff = scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()
                     let dlen = scratch[slt_base + slot_idx * SLT_STRIDE + 2].to_u64()
                     let sw = rd_u16_le(payload, doff).to_i64()
@@ -1105,7 +1107,7 @@ pub fn og_render(
                         blit_rgba_sprite(mut raw, width, height, payload, doff + 4, sw, sh, nx, ny, nw, nh, radius, opacity)
                     }
                 } else {
-                    let eff_spr = if slot_idx != NONE_U16 && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_SPRITE.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 2u32 {
+                    let eff_spr = if valid_slot && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_SPRITE.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 2u32 {
                         rd_u16_le(payload, scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()).to_u64()
                     } else {
                         spr_idx

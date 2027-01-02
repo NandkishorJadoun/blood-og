@@ -81,6 +81,10 @@ fn next_codepoint(data: [u8], pos: u64, end: u64, upper: bool) -> (u32, u64) {
 
 @overflow(wrap)
 fn glyph_adv_q4(atlas: [u8], slot: u64, cp: u32) -> i64 {
+    let font_count = rd_u16_le(atlas, 6).to_u64()
+    if slot >= font_count {
+        return 0
+    }
     let go = find_glyph_off(atlas, slot, cp)
     if go != 0 {
         rd_u16_le(atlas, go + 12).to_i64()
@@ -276,6 +280,10 @@ priv fn blit_span_rgb(
 ) {
     let fa = mul255(rgba_a(color_rgba), opacity)
     if fa == 0 {
+        return
+    }
+    let font_count = rd_u16_le(atlas, 6).to_u64()
+    if slot >= font_count {
         return
     }
     let fr = rgba_r(color_rgba)
