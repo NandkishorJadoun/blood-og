@@ -50,6 +50,18 @@ import { normalizeVNodeToElementNode } from './vnode.js'
 
 const textEncoder = new TextEncoder()
 
+function clampI16(val: number): number {
+  if (!Number.isFinite(val))
+    return 0
+  return Math.max(-32768, Math.min(32767, Math.round(val)))
+}
+
+function assertU16(name: string, val: number): void {
+  if (!Number.isInteger(val) || val < 0 || val > 0xFFFF) {
+    throw new RangeError(`cf-og: ${name} (${val}) is out of uint16 range [0, 65535]`)
+  }
+}
+
 const FONT_WEIGHT_KEYWORDS: Record<string, number> = {
   thin: 100,
   hairline: 100,
@@ -346,9 +358,12 @@ export function compileTreeToIR({
     const gapMain = Math.max(0, Math.min(255, Math.round(isRow ? colGap : rowGap)))
     const gapCross = Math.max(0, Math.min(255, Math.round(isRow ? rowGap : colGap)))
 
+    const opNum = style.opacity != null
+      ? Number(style.opacity)
+      : Number.NaN
     const opacity
-      = style.opacity != null
-        ? Math.max(0, Math.min(255, Math.round(Number(style.opacity) * 255)))
+      = style.opacity != null && Number.isFinite(opNum)
+        ? Math.max(0, Math.min(255, Math.round(opNum * 255)))
         : 255
 
     let slotIdx = NONE_U16
@@ -693,12 +708,12 @@ export function compileTreeToIR({
       firstChild,
       childCount,
       fontSlot,
-      x: Math.round(parsePx(style.left ?? style.x ?? props.x, 0, ctxW)) + (absMargin?.left ?? 0),
-      y: Math.round(parsePx(style.top ?? style.y ?? props.y, 0, ctxH)) + (absMargin?.top ?? 0),
-      width: nodeW,
-      height: nodeH,
-      maxWidth: maxW,
-      maxHeight: maxH,
+      x: clampI16(Math.round(parsePx(style.left ?? style.x ?? props.x, 0, ctxW)) + (absMargin?.left ?? 0)),
+      y: clampI16(Math.round(parsePx(style.top ?? style.y ?? props.y, 0, ctxH)) + (absMargin?.top ?? 0)),
+      width: clampI16(nodeW),
+      height: clampI16(nodeH),
+      maxWidth: clampI16(maxW),
+      maxHeight: clampI16(maxH),
       padTop: pad.top,
       padRight: pad.right,
       padBottom: pad.bottom,
@@ -712,12 +727,19 @@ export function compileTreeToIR({
       borderRgba: border.rgba,
       opacity,
       spriteIdx,
-      lsQ8,
-      baseOff,
+      lsQ8: clampI16(lsQ8),
+      baseOff: clampI16(baseOff),
       staticStrOff: staticStr.off,
       staticStrLen: staticStr.len,
     }
   }
+
+  assertU16('manifest width', width)
+  assertU16('manifest height', height)
+  assertU16('manifest nodeCount', nodes.length)
+  assertU16('manifest slotCount', slotNames.length)
+  assertU16('manifest bandHeight', bandHeight)
+  assertU16('manifest staticStrLen', staticStrLen)
 
   const header = new Uint8Array(32)
   const hdv = new DataView(header.buffer)

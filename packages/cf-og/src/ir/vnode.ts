@@ -135,7 +135,7 @@ function normalizeVNodeList(vnode: OgVNode): Array<ElementNode | string> {
   const tag = type.toLowerCase()
   if (tag === 'br')
     return ['\n']
-  if (tag === 'svg')
+  if (tag === 'svg' || tag === 'style' || tag === 'script' || tag === 'noscript' || tag === 'head')
     return []
 
   const props: ElementProps = {}

@@ -154,10 +154,31 @@ function buildAtlasV2({
     const descentPx = Math.round(primaryM.descender * scale)
     const spaceAdvQ4 = Math.round(primaryM.advanceUnits(0x20) * scale * 16)
     const lsQ8 = Math.round((slot.letterSpacing ?? 0) * slot.size * 256)
+    if (!Number.isInteger(lsQ8) || lsQ8 < -32768 || lsQ8 > 32767) {
+      throw new RangeError(
+        `cf-og: font slot "${slot.font}" (${slot.size}px) letterSpacing produces out-of-range int16 lsQ8=${lsQ8} (expected [-32768, 32767])`,
+      )
+    }
+    if (!Number.isInteger(slot.size) || slot.size <= 0 || slot.size > 0xFFFF) {
+      throw new RangeError(
+        `cf-og: font slot "${slot.font}" size (${slot.size}) is out of uint16 range [1, 65535]`,
+      )
+    }
+    const lineHeightRounded = Math.round(slot.lineHeight)
+    if (!Number.isInteger(lineHeightRounded) || lineHeightRounded < 0 || lineHeightRounded > 0xFFFF) {
+      throw new RangeError(
+        `cf-og: font slot "${slot.font}" (${slot.size}px) lineHeight (${lineHeightRounded}) is out of uint16 range [0, 65535]`,
+      )
+    }
+    if (!Number.isInteger(spaceAdvQ4) || spaceAdvQ4 < 0 || spaceAdvQ4 > 0xFFFF) {
+      throw new RangeError(
+        `cf-og: font slot "${slot.font}" (${slot.size}px) space advance (${spaceAdvQ4}) is out of uint16 range [0, 65535]`,
+      )
+    }
 
     const ftOff = fi * FONT_ENTRY_SIZE
     fontTable.writeUInt16LE(slot.size, ftOff)
-    fontTable.writeUInt16LE(Math.round(slot.lineHeight), ftOff + 2)
+    fontTable.writeUInt16LE(lineHeightRounded, ftOff + 2)
     fontTable.writeInt16LE(ascentPx, ftOff + 4)
     fontTable.writeInt16LE(descentPx, ftOff + 6)
     fontTable.writeUInt16LE(spaceAdvQ4, ftOff + 8)
@@ -248,6 +269,23 @@ function buildAtlasV2({
 
       const w = maxX - minX + 1
       const h = maxY - minY + 1
+      const bx = minX - originX
+      const by = baselineY - minY
+      if (w > 255 || h > 255) {
+        throw new RangeError(
+          `cf-og: glyph U+${cp.toString(16).toUpperCase()} in font "${slot.font}" (${slot.size}px) bitmap ${w}x${h} exceeds uint8 limit 255x255`,
+        )
+      }
+      if (bx < -128 || bx > 127 || by < -128 || by > 127) {
+        throw new RangeError(
+          `cf-og: glyph U+${cp.toString(16).toUpperCase()} in font "${slot.font}" (${slot.size}px) bearing (${bx}, ${by}) exceeds int8 range [-128, 127]`,
+        )
+      }
+      if (!Number.isInteger(advQ4) || advQ4 < 0 || advQ4 > 0xFFFF) {
+        throw new RangeError(
+          `cf-og: glyph U+${cp.toString(16).toUpperCase()} in font "${slot.font}" (${slot.size}px) advance (${advQ4}) exceeds uint16 range [0, 65535]`,
+        )
+      }
       let packed: Buffer
       if (useAlpha8) {
         packed = Buffer.alloc(w * h)
@@ -279,8 +317,8 @@ function buildAtlasV2({
         chunkIdx,
         w,
         h,
-        bx: minX - originX,
-        by: baselineY - minY,
+        bx,
+        by,
         advQ4,
         flags: useAlpha8 ? GFLAG_ALPHA8 : 0,
       })
@@ -336,8 +374,8 @@ function buildAtlasV2({
       : 0, o + 4)
     glyphTable.writeUInt8(g.w, o + 8)
     glyphTable.writeUInt8(g.h, o + 9)
-    glyphTable.writeInt8(Math.max(-128, Math.min(127, g.bx)), o + 10)
-    glyphTable.writeInt8(Math.max(-128, Math.min(127, g.by)), o + 11)
+    glyphTable.writeInt8(g.bx, o + 10)
+    glyphTable.writeInt8(g.by, o + 11)
     glyphTable.writeUInt16LE(g.advQ4, o + 12)
     glyphTable.writeUInt8(g.flags, o + 14)
   }
@@ -421,7 +459,7 @@ export async function buildFontAtlas(spec: {
     weight: cfg.weight ?? 400,
     lineHeight: cfg.lineHeight != null
       ? Math.round(cfg.lineHeight)
-      : Math.round(cfg.size * 1.2),
+      : Math.round(cfg.size * 1.25),
     letterSpacing: cfg.letterSpacing ?? 0,
   }))
   const spriteList: SpriteEntryData[] = []

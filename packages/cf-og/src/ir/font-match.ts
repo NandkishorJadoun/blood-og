@@ -44,14 +44,17 @@ export function parseFontFamilyList(val: unknown): string[] {
   return out
 }
 
+const MONO_RE = /mono|code|courier|consolas|jetbrains|menlo|inconsolata|\bhack\b/
+const SERIF_RE = /serif|newsreader|bitter|georgia|merriweather|playfair|lora|garamond|times|charter|cambria/
+
 function matchesGenericFamily(fontName: string, generic: string): boolean {
   const f = fontName.toLowerCase()
   if (generic === 'monospace' || generic === 'ui-monospace')
-    return /mono|code|courier|consolas|jetbrains/.test(f)
+    return MONO_RE.test(f)
   if (generic === 'serif' || generic === 'ui-serif')
-    return !f.includes('sans') && /serif|newsreader|bitter|georgia|merriweather|playfair|lora|garamond|times|charter|cambria/.test(f)
+    return !f.includes('sans') && SERIF_RE.test(f)
   if (generic === 'sans-serif' || generic === 'system-ui' || generic === 'ui-sans-serif' || generic === 'ui-rounded')
-    return !/mono|code|courier|consolas/.test(f) && (/sans|inter|jakarta|roboto|geist|helvetica|arial|open|noto|lato/.test(f) || !/serif|newsreader|bitter|georgia|merriweather|playfair|lora|garamond|times/.test(f))
+    return !MONO_RE.test(f) && (f.includes('sans') || !SERIF_RE.test(f))
   return false
 }
 
@@ -124,14 +127,22 @@ export function matchPrebakedFont(
       continue
     }
     const exactMatches: number[] = []
+    const partialMatches: number[] = []
     for (let i = 0; i < fontCatalog.length; i++) {
       const fName = String(fontCatalog[i]!.font ?? '').toLowerCase()
-      if (fName && (fName === cand || fName.includes(cand) || cand.includes(fName)))
+      if (!fName)
+        continue
+      if (fName === cand)
         exactMatches.push(i)
+      else if (fName.includes(cand) || cand.includes(fName))
+        partialMatches.push(i)
     }
-    if (exactMatches.length > 0) {
+    const famMatches = exactMatches.length > 0
+      ? exactMatches
+      : partialMatches
+    if (famMatches.length > 0) {
       return {
-        index: pickBestFontSlot(fontCatalog, exactMatches, reqSize, reqWeight),
+        index: pickBestFontSlot(fontCatalog, famMatches, reqSize, reqWeight),
         matchedFamily: true,
         matchedCandidate: rawCand,
         requestedSize: reqSize,

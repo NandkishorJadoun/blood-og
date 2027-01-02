@@ -292,4 +292,39 @@ describe('vNode IR & Wasm render parity', () => {
     expect(fragText.type).toBe('text')
     expect(fragText.children).toEqual(['Hello ', 'world'])
   })
+
+  it('skips style, script, noscript, and head VNodes', () => {
+    const node = normalizeVNodeToElementNode({
+      type: 'div',
+      props: {
+        children: [
+          {
+            type: 'head',
+            props: { children: 'head-text' },
+          },
+          {
+            type: 'style',
+            props: { children: '.a{color:red}' },
+          },
+          {
+            type: 'script',
+            props: { children: 'alert(1)' },
+          },
+          {
+            type: 'noscript',
+            props: { children: 'nojs' },
+          },
+          {
+            type: 'span',
+            props: { children: 'Visible' },
+          },
+        ],
+      },
+    })
+    expect(node.children).toHaveLength(1)
+    expect(node.children[0]).toMatchObject({
+      type: 'text',
+      children: ['Visible'],
+    })
+  })
 })

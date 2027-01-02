@@ -18,6 +18,7 @@ import {
   NODE_IMAGE,
   NODE_TEXT,
 } from '../src/ir/constants.js'
+import { matchPrebakedFont } from '../src/ir/font-match.js'
 
 describe('cSS parsing helpers', () => {
   it('parses hex, short hex, rgba(), and transparent colors (little-endian RGBA)', () => {
@@ -754,5 +755,216 @@ describe('hTML template parsing', () => {
     expect(warnings[0]).toContain('runtime line-height "1.8" is ignored')
     expect(warnings[0]).toContain('26px')
     expect(warnings[0]).toContain('fonts.sans.lineHeight')
+  })
+
+  it('skips non-visual tags and self-closing svg, decodes entities in attrs, matches closing tags, and collapses HTML newlines', () => {
+    const tree = parseTemplateHtml(`
+      <html>
+        <head><title>Ignored</title><style>body{color:red}</style></head>
+        <body>
+          <div STYLE="font-family: &quot;Inter&quot;, sans-serif; color: #fff">
+            <style>.x { display: none; }</style>
+            <script>console.log("nope")</script>
+            <noscript>Enable JS</noscript>
+            <svg viewBox="0 0 10 10"/>
+            <svg/>
+            <span id="msg">Hello</span></span>
+            <p id="multi">Line
+              one   two<br/>Line three</p>
+          </div>
+        </body>
+      </html>
+    `)
+
+    const collectText = (n: unknown): string => {
+      if (typeof n === 'string')
+        return n
+      if (!n || typeof n !== 'object')
+        return ''
+      return ((n as { children?: unknown[] }).children ?? []).map(collectText).join('')
+    }
+    const allText = collectText(tree)
+    expect(allText).not.toContain('Ignored')
+    expect(allText).not.toContain('color:red')
+    expect(allText).not.toContain('display: none')
+    expect(allText).not.toContain('console.log')
+    expect(allText).not.toContain('Enable JS')
+
+    const findById = (n: unknown, id: string): { type: string, props: Record<string, unknown>, children: unknown[] } | null => {
+      if (!n || typeof n !== 'object')
+        return null
+      const el = n as { type: string, props: Record<string, unknown>, children: unknown[] }
+      if (el.props?.id === id)
+        return el
+      for (const ch of el.children ?? []) {
+        const hit = findById(ch, id)
+        if (hit)
+          return hit
+      }
+      return null
+    }
+    const msg = findById(tree, 'msg')
+    expect(msg?.children).toEqual(['Hello'])
+    const multi = findById(tree, 'multi')
+    expect(multi?.children).toEqual(['Line one two', '\n', 'Line three'])
+
+    // Uppercase STYLE with &quot; entity decoded
+    const findStyled = (n: unknown): { props: { style?: { fontFamily?: string, color?: string } } } | null => {
+      if (!n || typeof n !== 'object')
+        return null
+      const el = n as { props: { style?: { fontFamily?: string, color?: string } }, children?: unknown[] }
+      if (el.props?.style?.fontFamily)
+        return el
+      for (const ch of el.children ?? []) {
+        const hit = findStyled(ch)
+        if (hit)
+          return hit
+      }
+      return null
+    }
+    const styled = findStyled(tree)
+    expect(styled?.props.style?.fontFamily).toBe('"Inter", sans-serif')
+    expect(styled?.props.style?.color).toBe('#fff')
+  })
+
+  it('validates u16 manifest bounds, clamps i16 node geometry, and defaults NaN opacity to 255', () => {
+    const hugeText = 'x'.repeat(70_000)
+    expect(() => compileTreeToIR({
+      tree: {
+        type: 'text',
+        props: {},
+        children: [hugeText],
+      },
+      width: 400,
+      height: 200,
+      fontCatalog: [
+        {
+          font: 'sans',
+          size: 20,
+          weight: 400,
+          lineHeight: 25,
+        },
+      ],
+    })).toThrow(/staticStrLen.*out of uint16 range/)
+
+    const ir = compileTreeToIR({
+      tree: {
+        type: 'box',
+        props: {
+          style: {
+            width: 50_000,
+            left: -50_000,
+            opacity: 'not-a-number' as unknown as number,
+          },
+        },
+        children: [],
+      },
+      width: 400,
+      height: 200,
+      fontCatalog: [],
+    })
+    const dv = new DataView(ir.manifest.buffer, ir.manifest.byteOffset, ir.manifest.byteLength)
+    expect(dv.getInt16(32 + 16, true)).toBe(-32768)
+    expect(dv.getInt16(32 + 20, true)).toBe(32767)
+    expect(ir.manifest[32 + 48]).toBe(255)
+  })
+
+  it('prefers exact font matches over substring matches and classifies generic families accurately', () => {
+    const catalog = [
+      {
+        font: 'Inter Tight',
+        size: 24,
+        weight: 400,
+        lineHeight: 30,
+      },
+      {
+        font: 'Inter',
+        size: 20,
+        weight: 400,
+        lineHeight: 25,
+      },
+      {
+        font: 'Noto Serif',
+        size: 20,
+        weight: 400,
+        lineHeight: 25,
+      },
+      {
+        font: 'Charter',
+        size: 20,
+        weight: 400,
+        lineHeight: 25,
+      },
+      {
+        font: 'Cambria',
+        size: 20,
+        weight: 400,
+        lineHeight: 25,
+      },
+      {
+        font: 'Menlo',
+        size: 20,
+        weight: 400,
+        lineHeight: 25,
+      },
+      {
+        font: 'Inconsolata',
+        size: 20,
+        weight: 400,
+        lineHeight: 25,
+      },
+      {
+        font: 'Hack',
+        size: 20,
+        weight: 400,
+        lineHeight: 25,
+      },
+    ]
+    expect(matchPrebakedFont(catalog, 'Inter', 24, 400).index).toBe(1)
+    expect(matchPrebakedFont(catalog, 'sans-serif', 20, 400).index).toBe(1)
+
+    const serifOnly = [
+      {
+        font: 'Noto Serif',
+        size: 20,
+        weight: 400,
+        lineHeight: 25,
+      },
+      {
+        font: 'Charter',
+        size: 20,
+        weight: 400,
+        lineHeight: 25,
+      },
+      {
+        font: 'Cambria',
+        size: 20,
+        weight: 400,
+        lineHeight: 25,
+      },
+    ]
+    expect(matchPrebakedFont(serifOnly, 'sans-serif', 20, 400).matchedFamily).toBe(false)
+    expect(matchPrebakedFont(serifOnly, 'serif', 20, 400).matchedFamily).toBe(true)
+
+    for (const mono of ['Menlo', 'Inconsolata', 'Hack']) {
+      const m = matchPrebakedFont([
+        {
+          font: mono,
+          size: 20,
+          weight: 400,
+          lineHeight: 25,
+        },
+      ], 'monospace', 20, 400)
+      expect(m.matchedFamily).toBe(true)
+      const s = matchPrebakedFont([
+        {
+          font: mono,
+          size: 20,
+          weight: 400,
+          lineHeight: 25,
+        },
+      ], 'sans-serif', 20, 400)
+      expect(s.matchedFamily).toBe(false)
+    }
   })
 })

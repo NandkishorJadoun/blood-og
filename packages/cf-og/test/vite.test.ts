@@ -1,9 +1,14 @@
+import { Buffer } from 'node:buffer'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import zlib from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildFontAtlas } from '../src/build/atlas.js'
+import { parseSfntMetrics, woffToSfnt } from '../src/build/font.js'
+import { loadGoogleFont } from '../src/build/google-font.js'
+import { buildBackgroundTemplate } from '../src/build/template.js'
 import {
   cfOg,
   DEFAULT_FONT_FAMILY,
@@ -484,5 +489,182 @@ describe('cf-og/vite', () => {
     )
     expect(loadWatchFiles).toContain(path.resolve(extFont))
     expect(loadWatchFiles).toContain(path.resolve(extBg))
+  })
+
+  it('defaults buildFontAtlas lineHeight to 1.25x and validates atlas/template bounds', async () => {
+    const fontBytes = fs.readFileSync(monoFontPath)
+    const { meta } = await buildFontAtlas({
+      fonts: { mono: fontBytes },
+      fontSlots: {
+        body: { font: 'mono', size: 20 },
+      },
+      codepoints: [0x20, 0x41],
+    })
+    expect(meta.fonts[0]?.lineHeight).toBe(25)
+
+    await expect(buildFontAtlas({
+      fonts: { mono: fontBytes },
+      fontSlots: {
+        huge: { font: 'mono', size: 20, letterSpacing: 100 },
+      },
+      codepoints: [0x20, 0x41],
+    })).rejects.toThrow(/out-of-range int16 lsQ8/)
+
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#000"/></svg>'
+    await expect(buildBackgroundTemplate({
+      svg,
+      width: 10,
+      height: 10,
+      bandHeight: 0,
+    })).rejects.toThrow(RangeError)
+    await expect(buildBackgroundTemplate({ svg, width: 70000, height: 10 })).rejects.toThrow(RangeError)
+  })
+
+  it('validates WOFF/SFNT bounds and supports cmap format 12 for non-BMP codepoints', () => {
+    expect(() => woffToSfnt(new Uint8Array(10))).toThrow(/Truncated WOFF|Unsupported/)
+    const woffMagic = Buffer.alloc(16)
+    woffMagic.writeUInt32BE(0x774F4646, 0)
+    expect(() => woffToSfnt(woffMagic)).toThrow(/Truncated WOFF header/)
+
+    // WOFF table inflating past origLength must be rejected.
+    const rawTable = Buffer.alloc(64, 0x41)
+    const comp = zlib.deflateSync(rawTable)
+    const badWoff = Buffer.alloc(44 + 20 + comp.length)
+    badWoff.writeUInt32BE(0x774F4646, 0)
+    badWoff.writeUInt32BE(0x00010000, 4)
+    badWoff.writeUInt16BE(1, 12)
+    badWoff.writeUInt32BE(0x68656164, 44) // 'head'
+    badWoff.writeUInt32BE(64, 48)
+    badWoff.writeUInt32BE(comp.length, 52)
+    badWoff.writeUInt32BE(comp.length + 1, 56) // origLength smaller than inflated 64 bytes
+    comp.copy(badWoff, 64)
+    expect(() => woffToSfnt(badWoff)).toThrow()
+
+    // Synthetic SFNT with numberOfHMetrics=0 throws cleanly instead of RangeError(-4).
+    const makeSfnt = (tables: Record<string, Buffer>): Buffer => {
+      const entries = Object.entries(tables)
+      let off = 12 + entries.length * 16
+      const parts: Buffer[] = []
+      const hdr = Buffer.alloc(off)
+      hdr.writeUInt32BE(0x00010000, 0)
+      hdr.writeUInt16BE(entries.length, 4)
+      entries.forEach(([tag, data], idx) => {
+        const rec = 12 + idx * 16
+        hdr.write(tag, rec, 'ascii')
+        hdr.writeUInt32BE(off, rec + 8)
+        hdr.writeUInt32BE(data.length, rec + 12)
+        parts.push(data)
+        off += data.length
+      })
+      return Buffer.concat([hdr, ...parts])
+    }
+
+    const head = Buffer.alloc(20)
+    head.writeUInt16BE(1000, 18)
+    const hheaZero = Buffer.alloc(36)
+    hheaZero.writeInt16BE(800, 4)
+    hheaZero.writeInt16BE(-200, 6)
+    hheaZero.writeUInt16BE(0, 34)
+    const hmtx = Buffer.alloc(12)
+    hmtx.writeUInt16BE(500, 0)
+    hmtx.writeUInt16BE(600, 4)
+    hmtx.writeUInt16BE(700, 8)
+    const cmap12 = Buffer.alloc(4 + 8 + 16 + 12)
+    cmap12.writeUInt16BE(1, 2) // numTables
+    cmap12.writeUInt16BE(3, 4) // platformId = Windows
+    cmap12.writeUInt16BE(10, 6) // encodingId = UCS-4
+    cmap12.writeUInt32BE(12, 8) // subtable offset
+    cmap12.writeUInt16BE(12, 12) // format 12
+    cmap12.writeUInt32BE(1, 24) // numGroups
+    cmap12.writeUInt32BE(0x1F600, 28) // startCharCode
+    cmap12.writeUInt32BE(0x1F601, 32) // endCharCode
+    cmap12.writeUInt32BE(1, 36) // startGlyphID
+    expect(() => parseSfntMetrics(makeSfnt({
+      head,
+      hhea: hheaZero,
+      hmtx,
+      cmap: cmap12,
+    }))).toThrow(/numberOfHMetrics is 0/)
+
+    const hhea = Buffer.from(hheaZero)
+    hhea.writeUInt16BE(3, 34)
+    const metrics = parseSfntMetrics(makeSfnt({ head, hhea, hmtx, cmap: cmap12 }))
+    expect(metrics.hasGlyph(0x1F600)).toBe(true)
+    expect(metrics.hasGlyph(0x1F601)).toBe(true)
+    expect(metrics.hasGlyph(0x1F602)).toBe(false)
+    expect(metrics.advanceUnits(0x1F600)).toBe(600)
+    expect(metrics.advanceUnits(0x1F601)).toBe(700)
+  })
+
+  it('prefers the latin @font-face subset in loadGoogleFont and rebuilds on corrupt Vite meta.json', async () => {
+    const cacheDir = makeTmpDir()
+    const fetchedUrls: string[] = []
+    const origFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input)
+      fetchedUrls.push(url)
+      if (url.includes('fonts.googleapis.com')) {
+        const css = `
+/* cyrillic */
+@font-face {
+  font-family: 'TestFont';
+  src: url(https://fonts.example/cyrillic.woff) format('woff');
+  unicode-range: U+0400-045F;
+}
+/* latin */
+@font-face {
+  font-family: 'TestFont';
+  src: url(https://fonts.example/latin.woff) format('woff');
+  unicode-range: U+0000-00FF;
+}`
+        return new Response(css, { status: 200 })
+      }
+      return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 })
+    }) as typeof fetch
+    try {
+      const bytes = await loadGoogleFont({ family: 'TestFont', weight: 400, cacheDir })
+      expect(bytes).toEqual(Buffer.from([1, 2, 3, 4]))
+      expect(fetchedUrls).toContain('https://fonts.example/latin.woff')
+      expect(fetchedUrls).not.toContain('https://fonts.example/cyrillic.woff')
+    }
+    finally {
+      globalThis.fetch = origFetch
+    }
+
+    // Corrupt cached meta.json triggers clean rebuild instead of throwing JSON.parse SyntaxError.
+    const root = makeTmpDir()
+    const viteCacheDir = path.join(root, 'cache')
+    const opts = {
+      fonts: {
+        mono: fs.readFileSync(monoFontPath),
+      },
+      codepoints: [0x20, 0x41],
+      cacheDir: viteCacheDir,
+    }
+    const first = await prepareCfOgAssets(opts, root)
+    expect(first.cacheHit).toBe(false)
+    fs.writeFileSync(first.metaPath, '{truncated-json', 'utf8')
+    const second = await prepareCfOgAssets(opts, root)
+    expect(second.cacheHit).toBe(false)
+    expect(second.hash).toBe(first.hash)
+    expect(second.meta.version).toBe(2)
+
+    // Typed/length-prefixed hashing prevents collisions between ['a,b'] and ['a', 'b'] or null and 'null'.
+    const hashA = await prepareCfOgAssets({
+      fonts: {
+        'a,b': fs.readFileSync(monoFontPath),
+      },
+      codepoints: [0x20, 0x41],
+      cacheDir: viteCacheDir,
+    }, root)
+    const hashB = await prepareCfOgAssets({
+      fonts: {
+        a: fs.readFileSync(monoFontPath),
+        b: fs.readFileSync(monoFontPath),
+      },
+      codepoints: [0x20, 0x41],
+      cacheDir: viteCacheDir,
+    }, root)
+    expect(hashA.hash).not.toBe(hashB.hash)
   })
 })

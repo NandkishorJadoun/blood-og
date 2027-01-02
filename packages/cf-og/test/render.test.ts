@@ -805,4 +805,40 @@ describe('imageResponse & Wasm renderer', () => {
     // 5 gaps * 12px = ~60px wider
     expect(wideX - baseX).toBeGreaterThan(45)
   })
+
+  it('rejects NaN dimensions and sizes buffers to cover template.bin bandHeight mismatches', () => {
+    const renderer = createHtmlRenderer({
+      wasm: wasmModule,
+      atlas,
+      meta,
+      maxWidth: 400,
+      maxHeight: 120,
+    })
+    expect(() => renderer.render('<div>Hi</div>', { width: Number.NaN, height: 120 })).toThrow()
+    expect(() => renderer.render('<div>Hi</div>', { width: 200, height: Number.POSITIVE_INFINITY })).toThrow()
+
+    // Mismatched smaller and larger config.bandHeight against template.bin both render cleanly.
+    const tplDv = new DataView(template.buffer, template.byteOffset, template.byteLength)
+    const tplBandHeight = tplDv.getUint16(12, true)
+    for (const overrideBandHeight of [
+      Math.max(1, tplBandHeight - 8),
+      tplBandHeight + 16,
+    ]) {
+      const tplRenderer = createHtmlRenderer({
+        wasm: wasmModule,
+        atlas,
+        template,
+        meta,
+        maxWidth: meta.width,
+        maxHeight: meta.height,
+        bandHeight: overrideBandHeight,
+      })
+      const res = tplRenderer.render(
+        '<div style="display:flex;padding:40px;"><p style="font-family:jakarta;font-size:25px;color:#ffffff;">OK</p></div>',
+        { useTemplate: true },
+      )
+      expect(readIhdr(res.png).width).toBe(meta.width)
+      expect(readIhdr(res.png).height).toBe(meta.height)
+    }
+  })
 })

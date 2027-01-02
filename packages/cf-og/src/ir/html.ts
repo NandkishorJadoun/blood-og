@@ -53,12 +53,31 @@ function findTagEnd(src: string, start: number): number {
   return -1
 }
 
+const HTML_ATTR_CANONICAL: Record<string, string> = {
+  style: 'style',
+  id: 'id',
+  name: 'name',
+  slot: 'slot',
+  sprite: 'sprite',
+  width: 'width',
+  height: 'height',
+  x: 'x',
+  y: 'y',
+  uppercase: 'uppercase',
+  ellipsis: 'ellipsis',
+  maxlines: 'maxLines',
+  maxwidth: 'maxWidth',
+  maxheight: 'maxHeight',
+  hideifempty: 'hideIfEmpty',
+}
+
 function applyDataProp(props: ElementProps, k: string, v: unknown): void {
-  if (k === 'style' && typeof v === 'string') {
+  const key = HTML_ATTR_CANONICAL[k.toLowerCase()] ?? k
+  if (key === 'style' && typeof v === 'string') {
     props.style = parseInlineStyle(v)
   }
   else {
-    props[k] = v
+    props[key] = v
   }
 }
 
@@ -149,7 +168,8 @@ function collectTextStrings(node: ElementNode | string, out: string[]): void {
 }
 
 function appendHtmlText(parent: ElementNode, raw: string, beforeTag: string | null): void {
-  const decoded = decodeHtmlEntities(raw)
+  const collapsed = raw.replace(/[ \t\r\n\f]+/g, ' ')
+  const decoded = decodeHtmlEntities(collapsed)
   const trimmed = decoded.trim()
   if (!trimmed)
     return
@@ -233,6 +253,7 @@ export function parseTemplateHtml(html: string): ElementNode {
   const src = String(html).replace(/<!--[\s\S]*?-->/g, '')
   const root: ElementNode = { type: 'root', props: {}, children: [] }
   const stack: ElementNode[] = [root]
+  const tagStack: string[] = ['root']
 
   let i = 0
   while (i < src.length) {
@@ -245,12 +266,35 @@ export function parseTemplateHtml(html: string): ElementNode {
       appendHtmlText(stack[stack.length - 1]!, src.slice(i, lt), peekNextTag(src, lt))
     }
 
-    // Skip raw <svg ...>...</svg> blocks so vector primitives don't become empty flex boxes
-    if (src.slice(lt, lt + 4).toLowerCase() === '<svg' && /[\s>]/.test(src[lt + 4] ?? '')) {
-      const closeIdx = src.toLowerCase().indexOf('</svg>', lt)
-      if (closeIdx < 0)
-        throw new Error('Unclosed <svg> tag in templateHtml')
-      i = closeIdx + 6
+    // Skip raw non-visual blocks (<svg>, <style>, <script>, <noscript>, <head>)
+    const rawTagMatch = src.slice(lt + 1, lt + 12).match(/^(svg|style|script|noscript|head)(?=[\s/>]|$)/i)
+    if (rawTagMatch) {
+      const rawTag = rawTagMatch[1]!.toLowerCase()
+      const gt = findTagEnd(src, lt)
+      if (gt < 0)
+        throw new Error(`Unclosed <${rawTag}> tag in templateHtml`)
+      if (src.slice(lt + 1, gt).trimEnd().endsWith('/')) {
+        i = gt + 1
+        continue
+      }
+      const lowerSrc = src.toLowerCase()
+      const needle = `</${rawTag}`
+      let searchFrom = gt + 1
+      let closeGt = -1
+      while (searchFrom < lowerSrc.length) {
+        const idx = lowerSrc.indexOf(needle, searchFrom)
+        if (idx < 0)
+          break
+        const after = lowerSrc[idx + needle.length] ?? ''
+        if (after === '>' || /\s/.test(after)) {
+          closeGt = src.indexOf('>', idx + needle.length)
+          break
+        }
+        searchFrom = idx + needle.length
+      }
+      if (closeGt < 0)
+        throw new Error(`Unclosed <${rawTag}> tag in templateHtml`)
+      i = closeGt + 1
       continue
     }
 
@@ -258,8 +302,16 @@ export function parseTemplateHtml(html: string): ElementNode {
       const gt = findTagEnd(src, lt)
       if (gt < 0)
         throw new Error('Unclosed closing tag in templateHtml')
-      if (stack.length > 1)
-        stack.pop()
+      const closeTag = src.slice(lt + 2, gt).trim().match(/^([\w-]+)/)?.[1]?.toLowerCase() ?? ''
+      if (closeTag) {
+        for (let s = tagStack.length - 1; s >= 1; s--) {
+          if (tagStack[s] === closeTag) {
+            stack.length = s
+            tagStack.length = s
+            break
+          }
+        }
+      }
       i = gt + 1
       continue
     }
@@ -288,7 +340,10 @@ export function parseTemplateHtml(html: string): ElementNode {
     const attrRe = /([a-z_:][\w.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/gi
     for (let m = attrRe.exec(attrStr); m !== null; m = attrRe.exec(attrStr)) {
       const k = m[1]!
-      const v: string | boolean = m[2] ?? m[3] ?? m[4] ?? true
+      const rawVal = m[2] ?? m[3] ?? m[4]
+      const v: string | boolean = rawVal !== undefined
+        ? decodeHtmlEntities(rawVal)
+        : true
       applyDataProp(props, k, v)
     }
 
@@ -298,6 +353,7 @@ export function parseTemplateHtml(html: string): ElementNode {
     stack[stack.length - 1]!.children.push(node)
     if (!selfClose && !VOID_TAGS.has(tag)) {
       stack.push(node)
+      tagStack.push(tag)
     }
     i = gt + 1
   }

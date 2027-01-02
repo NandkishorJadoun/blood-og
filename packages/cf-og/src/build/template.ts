@@ -33,6 +33,18 @@ function adler32Bytes(buf: Buffer): number {
   return ((s2 << 16) | s1) >>> 0
 }
 
+function validateTemplateDims(width: number, height: number, bandHeight: number): void {
+  if (!Number.isInteger(width) || width <= 0 || width > 0xFFFF) {
+    throw new RangeError(`cf-og: template width (${width}) must be an integer in [1, 65535]`)
+  }
+  if (!Number.isInteger(height) || height <= 0 || height > 0xFFFF) {
+    throw new RangeError(`cf-og: template height (${height}) must be an integer in [1, 65535]`)
+  }
+  if (!Number.isInteger(bandHeight) || bandHeight <= 0 || bandHeight > 0xFFFF) {
+    throw new RangeError(`cf-og: template bandHeight (${bandHeight}) must be an integer in [1, 65535]`)
+  }
+}
+
 function buildTemplateBin(
   rgba: Uint8Array,
   width: number,
@@ -41,6 +53,7 @@ function buildTemplateBin(
   filterMode = 0,
   bgRgba = 0xFFFFFFFF,
 ): { template: Uint8Array, bandCount: number, deflateBytes: number } {
+  validateTemplateDims(width, height, bandHeight)
   const rowBytes = width * 3
   const rowStride = rowBytes + 1
   const rawRgb = Buffer.alloc(height * rowBytes)
@@ -169,6 +182,7 @@ export async function buildBackgroundTemplate(spec: {
     filterMode = 'none',
     backgroundColor = '#ffffff',
   } = spec
+  validateTemplateDims(width, height, bandHeight)
 
   const fontBuffers: Buffer[] = []
   for (const data of Object.values(spec.fonts ?? {})) {

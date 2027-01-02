@@ -187,7 +187,29 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
   const maxWidth = config.maxWidth ?? meta?.width ?? 1200
   const maxHeight = config.maxHeight ?? meta?.height ?? 630
   const bandHeight = config.bandHeight ?? meta?.bandHeight ?? 16
-  const maxBandCount = Math.ceil(maxHeight / bandHeight)
+  if (!Number.isFinite(maxWidth) || !Number.isFinite(maxHeight) || maxWidth <= 0 || maxHeight <= 0) {
+    throw new Error(
+      `cf-og: maxWidth/maxHeight must be positive finite numbers (got ${maxWidth}x${maxHeight})`,
+    )
+  }
+  if (!Number.isFinite(bandHeight) || bandHeight <= 0) {
+    throw new Error(
+      `cf-og: bandHeight must be a positive finite number (got ${bandHeight})`,
+    )
+  }
+  let allocBandHeight = bandHeight
+  let maxBandCount = Math.ceil(maxHeight / bandHeight)
+  if (templateBytes && templateBytes.length >= 32) {
+    const tdv = new DataView(templateBytes.buffer, templateBytes.byteOffset, templateBytes.byteLength)
+    if (tdv.getUint32(0, true) === 0x54474F42) {
+      const tplBandHeight = tdv.getUint16(12, true)
+      const tplBandCount = tdv.getUint16(14, true)
+      if (tplBandHeight > allocBandHeight)
+        allocBandHeight = tplBandHeight
+      if (tplBandCount > maxBandCount)
+        maxBandCount = tplBandCount
+    }
+  }
   const maxNodes = config.maxNodes ?? 128
   const maxSlots = config.maxSlots ?? 64
   const maxManifestBytes = config.maxManifestBytes ?? DEFAULT_MANIFEST_CAP
@@ -196,7 +218,7 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
   const maxRowBytes = maxWidth * 3
   const maxRowStride = maxRowBytes + 1
   const rawLen = maxHeight * maxRowBytes
-  const bandBufLen = bandHeight * maxRowStride
+  const bandBufLen = allocBandHeight * maxRowStride
   const maxOutCap = Math.ceil(rawLen * 1.16) + OUT_CAP_EXTRA
   let outCap = Math.min(maxOutCap, INITIAL_OUT_CAP)
   const scratchU32 = Math.max(128, maxNodes * 13 + maxBandCount + maxSlots * 3)
@@ -268,7 +290,14 @@ export function createHtmlRenderer(config: HtmlRendererConfig): HtmlOgRenderer {
 
       const width = renderOpts.width ?? meta?.width ?? maxWidth
       const height = renderOpts.height ?? meta?.height ?? maxHeight
-      if (width <= 0 || height <= 0 || width > maxWidth || height > maxHeight) {
+      if (
+        !Number.isFinite(width)
+        || !Number.isFinite(height)
+        || width <= 0
+        || height <= 0
+        || width > maxWidth
+        || height > maxHeight
+      ) {
         throw new Error(
           `cf-og: dimensions ${width}x${height} exceed renderer max ${maxWidth}x${maxHeight}`,
         )
