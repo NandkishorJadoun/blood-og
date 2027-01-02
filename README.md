@@ -57,17 +57,19 @@ See [examples/vite/](./examples/vite/) (HTML), [examples/jsx/](./examples/jsx/) 
 
 Built with **Blood `0.0.30`** (`wasm32`, **zero Wasm imports**, **0 B** linear-memory growth after init).
 
-### Cloudflare Workers Observability (FRA)
+### Cloudflare Workers Observability (SIN)
 
-30 logged invocations (`30/30 ok`, `0 exceededCpu`), Worker upload `158.02 KiB` gzip, startup `1 ms`:
+40 logged invocations (`40/40 ok`, `0 exceededCpu`), Worker upload `163.32 KiB` gzip, startup `0 ms`:
 
 | Route | Mode | Size | Median CPU | Mean CPU |
 |---|---|---:|---:|---:|
-| `GET /` | Dynamic HTML + `background` fast path | `1200×630` | `6 ms` | `6.83 ms` |
-| `GET /html?tpl=compact` | Dynamic HTML, vertical gradient | `800×420` | `5 ms` | `4.83 ms` |
-| `POST /html` | Dynamic raw HTML body, vertical gradient | `1200×630` | `9 ms` | `8.67 ms` |
-| `GET /html?tpl=hero` | Dynamic HTML, 135° diagonal gradient | `1200×630` | `13 ms` | `12.83 ms` |
-| `GET /html?tpl=split` | Dynamic HTML, 2-col `flexGrow` + 135° diag | `1200×630` | `15 ms` | `14.83 ms` |
+| `GET /` | Dynamic HTML + `background` fast path | `1200×630` | `7 ms` | `7.57 ms`\* |
+| `GET /html?tpl=compact` | Dynamic HTML, vertical gradient | `800×420` | `5.5 ms` | `6.88 ms` |
+| `POST /html` | Dynamic raw HTML body, vertical gradient | `1200×630` | `12 ms` | `14.13 ms` |
+| `GET /html?tpl=hero` | Dynamic HTML, 135° diagonal gradient | `1200×630` | `15.5 ms` | `15.50 ms` |
+| `GET /html?tpl=split` | Dynamic HTML, 2-col `flexGrow` + 135° diag | `1200×630` | `14.5 ms` | `19.25 ms` |
+
+\* Warm mean across 7 requests; including the cold first request (`28 ms`), all-8 mean is `10.13 ms` (median stays `7 ms`).
 
 Use the `background` fast path for `1200×630` diagonal gradients and complex static chrome to stay comfortably under the Workers Free `10 ms` CPU limit.
 
