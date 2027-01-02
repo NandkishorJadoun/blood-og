@@ -53,7 +53,6 @@ const OVERRIDE_STRIDE: u64 = 8
 // IR node kinds
 const NODE_BOX: u8 = 0u8
 const NODE_TEXT: u8 = 1u8
-const NODE_PILL_LIST: u8 = 2u8
 const NODE_IMAGE: u8 = 3u8
 
 // IR node flags (byte 1)
@@ -94,7 +93,6 @@ const GFLAG_ALPHA8: u8 = 1u8
 // Sentinels
 const NONE_U16: u64 = 0xFFFF
 const NONE_U8: u8 = 0xFFu8
-const LIST_SEP: u8 = 0x1Fu8
 const ELLIPSIS_CP: u32 = 0x2026u32
 
 // Scratch layout strides (in u32 elements)
@@ -922,31 +920,6 @@ fn sty_set(mut scratch: [u32], sty_base: u64, ni: u64, field: u64, val: u32) {
     scratch[sty_base + ni * STY_STRIDE + field] = val
 }
 
-fn next_list_item(data: [u8], pos: u64, end: u64) -> (u64, u64, u64) {
-    let sep = loop (p: u64 = pos) {
-        if p >= end || data[p] == LIST_SEP {
-            break p
-        }
-        continue(p + 1)
-    }
-    let next = if sep < end { sep + 1 } else { end }
-    (pos, sep, next)
-}
-
-fn count_nonempty_list_items(data: [u8], start: u64, end: u64) -> u64 {
-    loop (pos: u64 = start, cnt: u64 = 0) {
-        if pos >= end {
-            break cnt
-        }
-        let (is, ie, next) = next_list_item(data, pos, end)
-        if ie > is {
-            continue(next, cnt + 1)
-        } else {
-            continue(next, cnt)
-        }
-    }
-}
-
 // Get text slice from either manifest static string table OR payload slot.
 fn resolve_text_source(
     manifest: [u8],
@@ -1018,77 +991,6 @@ fn resolve_node_font(
         // Fallback: byte length thresholds encoded in static_str_off/len? No, just step by overflow if avail_w > 0.
         f0
     }
-}
-
-// Compute pill-list wrapped dimensions `(total_w, total_h, pill_h)`.
-@overflow(wrap)
-fn measure_pill_list(
-    manifest: [u8],
-    no: u64,
-    atlas: [u8],
-    payload: [u8],
-    start: u64,
-    end: u64,
-    avail_w: i64,
-) -> (i64, i64, i64) {
-    let flags = manifest[no + 1]
-    let upper = (flags & FLAG_UPPERCASE) != 0u8
-    let wrap = (flags & FLAG_FLEX_WRAP) != 0u8
-    let fslot = rd_u16_le(manifest, no + 14).to_u64()
-    let pad_top = manifest[no + 28].to_i64()
-    let pad_right = manifest[no + 29].to_i64()
-    let pad_bottom = manifest[no + 30].to_i64()
-    let pad_left = manifest[no + 31].to_i64()
-    let gap_x = manifest[no + 32].to_i64()
-    let gap_y = manifest[no + 33].to_i64()
-    let ls_q8 = rd_i16_le(manifest, no + 52)
-    let explicit_h = rd_i16_le(manifest, no + 22)
-    let lh = font_line_h(atlas, fslot)
-    let pill_h = if explicit_h > 0 { explicit_h } else { lh + pad_top + pad_bottom }
-
-    if start >= end {
-        return (0, 0, pill_h)
-    }
-
-    let (max_row_w, total_rows, any) = loop (
-        pos: u64 = start,
-        cur_w: i64 = 0,
-        best_w: i64 = 0,
-        rows: i64 = 0,
-        seen: bool = false,
-    ) {
-        if pos >= end {
-            let bw = if cur_w > best_w { cur_w } else { best_w }
-            break (bw, rows, seen)
-        }
-        let (is, ie, next) = next_list_item(payload, pos, end)
-        if ie > is {
-            let tw = measure_span_px(atlas, fslot, payload, is, ie, upper, ls_q8)
-            let pw = tw + pad_left + pad_right
-            if !seen {
-                continue(next, pw, pw, 1, true)
-            } else {
-                let cand = cur_w + gap_x + pw
-                if wrap && avail_w > 0 && cand > avail_w {
-                    let bw = if cur_w > best_w { cur_w } else { best_w }
-                    continue(next, pw, bw, rows + 1, true)
-                } else if !wrap && avail_w > 0 && cand > avail_w {
-                    let bw = if cur_w > best_w { cur_w } else { best_w }
-                    break (bw, rows, true)
-                } else {
-                    continue(next, cand, best_w, rows, true)
-                }
-            }
-        } else {
-            continue(next, cur_w, best_w, rows, seen)
-        }
-    }
-
-    if !any {
-        return (0, 0, pill_h)
-    }
-    let total_h = total_rows * pill_h + (total_rows - 1) * gap_y
-    (max_row_w, total_h, pill_h)
 }
 
 // ---------------------------------------------------------------------------
@@ -1755,29 +1657,6 @@ pub fn og_render(
                 lay_set(mut scratch, ni, 6, lines.to_i64())
                 lay_set(mut scratch, ni, 7, widest)
             }
-        } else if kind == NODE_PILL_LIST {
-            let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
-            if slot_idx == NONE_U16 {
-                lay_set(mut scratch, ni, 4, 0)
-            } else {
-                let s_off = scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()
-                let s_len = scratch[slt_base + slot_idx * SLT_STRIDE + 2].to_u64()
-                let s_end = if s_off + s_len <= payload.len() { s_off + s_len } else { payload.len() }
-                let cnt = count_nonempty_list_items(payload, s_off, s_end)
-                if hide_empty && cnt == 0 {
-                    lay_set(mut scratch, ni, 2, 0)
-                    lay_set(mut scratch, ni, 3, 0)
-                    lay_set(mut scratch, ni, 4, 0)
-                } else {
-                    let (mw, mh, _ph) = measure_pill_list(manifest, no, atlas, payload, s_off, s_end, avail_box_w)
-                    let fw = if exp_w > 0 { exp_w } else if max_w > 0 && mw > max_w { max_w } else { mw }
-                    let fh = if max_h > 0 && mh > max_h { max_h } else { mh }
-                    lay_set(mut scratch, ni, 2, fw)
-                    lay_set(mut scratch, ni, 3, fh)
-                    lay_set(mut scratch, ni, 4, 1)
-                    lay_set(mut scratch, ni, 7, mw)
-                }
-            }
         } else if kind == NODE_IMAGE {
             let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
             let spr_idx = sty_get(scratch, sty_base, ni, 4).to_u64()
@@ -2036,7 +1915,7 @@ pub fn og_render(
                     let avail_cross = if is_row { ih } else { iw }
                     let free_main = if avail_main > used_main { avail_main - used_main } else { 0 }
 
-                    // Distribute flexGrow space (and re-measure TEXT / PILL_LIST if width changed in row!)
+                    // Distribute flexGrow space (and re-measure TEXT if width changed in row!)
                     let (eff_used_main, eff_free_main) = if total_grow > 0 && free_main > 0 {
                         for ci in 0u64..count {
                             let kn = first + ci
@@ -2252,10 +2131,7 @@ pub fn og_render(
             let text_align = manifest[no + 6]
             let pad_t = manifest[no + 28].to_i64()
             let pad_r = manifest[no + 29].to_i64()
-            let pad_b = manifest[no + 30].to_i64()
             let pad_l = manifest[no + 31].to_i64()
-            let gap_x = manifest[no + 32].to_i64()
-            let gap_y = manifest[no + 33].to_i64()
             let bw = manifest[no + 34].to_i64()
             let radius = manifest[no + 35].to_i64()
             let ls_q8 = rd_i16_le(manifest, no + 52)
@@ -2318,49 +2194,6 @@ pub fn og_render(
                         continue(next_pos, line + 1, ly + lh)
                     }
                 }
-            } else if kind == NODE_PILL_LIST {
-                let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
-                if slot_idx != NONE_U16 {
-                    let s_off = scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()
-                    let s_len = scratch[slt_base + slot_idx * SLT_STRIDE + 2].to_u64()
-                    let s_end = if s_off + s_len <= payload.len() { s_off + s_len } else { payload.len() }
-                    let fslot = rd_u16_le(manifest, no + 14).to_u64()
-                    let lh = font_line_h(atlas, fslot)
-                    let asc = font_ascent(atlas, fslot)
-                    let exp_h = rd_i16_le(manifest, no + 22)
-                    let pill_h = if exp_h > 0 { exp_h } else { lh + pad_t + pad_b }
-                    let base_off = if base_off_cfg != 0 { base_off_cfg } else { (pill_h + asc) / 2 - 2 }
-                    let wrap = (flags & FLAG_FLEX_WRAP) != 0u8
-                    let max_x = nx + nw
-
-                    let _ = loop (pos: u64 = s_off, cx: i64 = nx, cy: i64 = ny) {
-                        if pos >= s_end {
-                            break 0i64
-                        }
-                        let (is, ie, next) = next_list_item(payload, pos, s_end)
-                        if ie > is {
-                            let tw = measure_span_px(atlas, fslot, payload, is, ie, upper, ls_q8)
-                            let pw = tw + pad_l + pad_r
-                            let (px_i, py_i) = if cx > nx && nw > 0 && cx + pw > max_x {
-                                if wrap {
-                                    (nx, cy + pill_h + gap_y)
-                                } else {
-                                    break 0i64
-                                }
-                            } else {
-                                (cx, cy)
-                            }
-                            draw_rounded_rect_rgb(mut raw, width, height, px_i, py_i, pw, pill_h, radius, bw, bg_rgba, border_rgba, opacity, has_bg, has_b)
-                            blit_span_rgb(mut raw, width, height, atlas, fslot, payload, is, ie, px_i + pad_l, py_i + base_off, fg_rgba, opacity, upper, ls_q8, false)
-                            if debug {
-                                draw_debug_box_rgb(mut raw, width, height, px_i, py_i, pw, pill_h, debug_color)
-                            }
-                            continue(next, px_i + pw + gap_x, py_i)
-                        } else {
-                            continue(next, cx, cy)
-                        }
-                    }
-                }
             } else if kind == NODE_IMAGE {
                 let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
                 let spr_cnt = rd_u16_le(atlas, 20).to_u64()
@@ -2390,7 +2223,7 @@ pub fn og_render(
                 }
             }
 
-            if debug && kind != NODE_PILL_LIST {
+            if debug {
                 draw_debug_box_rgb(mut raw, width, height, nx, ny, nw, nh, debug_color)
             }
         }
