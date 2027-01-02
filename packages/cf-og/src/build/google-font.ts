@@ -2,12 +2,78 @@ import { Buffer } from 'node:buffer'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import process from 'node:process'
 
 export interface LoadGoogleFontOptions {
   family: string
   weight?: number
   text?: string
   cacheDir?: string
+}
+
+function unicodeRangeCoversBasicLatin(rangeStr: string): boolean {
+  for (const part of rangeStr.split(',')) {
+    const m = part.trim().match(/^U\+([0-9a-f?]+)(?:-([0-9a-f]+))?$/i)
+    if (!m)
+      continue
+    const startRaw = m[1]!
+    const endRaw = m[2]
+    const start = Number.parseInt(startRaw.replace(/\?/g, '0'), 16)
+    const end = endRaw
+      ? Number.parseInt(endRaw, 16)
+      : Number.parseInt(startRaw.replace(/\?/g, 'f'), 16)
+    if (start <= 0x0041 && end >= 0x005A)
+      return true
+  }
+  return false
+}
+
+function pickGoogleFontUrl(css: string): string | null {
+  const blockRe = /(?:\/\*([^*]+)\*\/\s*)?@font-face\s*\{([^}]*)\}/gi
+  let firstUrl: string | null = null
+  let latinRangeUrl: string | null = null
+  for (let m = blockRe.exec(css); m !== null; m = blockRe.exec(css)) {
+    const subset = (m[1] ?? '').trim().toLowerCase()
+    const body = m[2] ?? ''
+    const srcMatch = body.match(/src:\s*url\(([^)]+)\)\s*format\(['"](?:truetype|opentype|woff)['"]\)/i)
+    if (!srcMatch)
+      continue
+    const fontUrl = srcMatch[1]!.replace(/['"]/g, '').trim()
+    if (!fontUrl)
+      continue
+    if (subset === 'latin')
+      return fontUrl
+    if (!latinRangeUrl) {
+      const rangeMatch = body.match(/unicode-range:\s*([^;]+)/i)
+      if (rangeMatch && unicodeRangeCoversBasicLatin(rangeMatch[1]!))
+        latinRangeUrl = fontUrl
+    }
+    if (!firstUrl)
+      firstUrl = fontUrl
+  }
+  if (latinRangeUrl)
+    return latinRangeUrl
+  if (firstUrl)
+    return firstUrl
+  const fallback = css.match(/src:\s*url\(([^)]+)\)\s*format\(['"](?:truetype|opentype|woff)['"]\)/i)
+  return fallback
+    ? fallback[1]!.replace(/['"]/g, '').trim()
+    : null
+}
+
+function writeFileAtomic(filePath: string, data: Uint8Array): void {
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
+  try {
+    fs.writeFileSync(tmpPath, data)
+    fs.renameSync(tmpPath, filePath)
+  }
+  catch (err) {
+    try {
+      fs.unlinkSync(tmpPath)
+    }
+    catch {}
+    throw err
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -48,11 +114,10 @@ export async function loadGoogleFont({
     throw new Error(`Google Fonts CSS request failed (${cssRes.status}) for ${family} ${weight}`)
   }
   const css = await cssRes.text()
-  const match = css.match(/src:\s*url\(([^)]+)\)\s*format\(['"](?:truetype|opentype|woff)['"]\)/i)
-  if (!match) {
+  const fontUrl = pickGoogleFontUrl(css)
+  if (!fontUrl) {
     throw new Error(`Could not find ttf/otf/woff URL in Google Fonts response for ${family} ${weight}`)
   }
-  const fontUrl = match[1]!.replace(/['"]/g, '')
   const fontRes = await fetch(fontUrl, {
     signal: AbortSignal.timeout(15_000),
   })
@@ -61,6 +126,6 @@ export async function loadGoogleFont({
   }
   const bytes = Buffer.from(await fontRes.arrayBuffer())
   fs.mkdirSync(cacheDir, { recursive: true })
-  fs.writeFileSync(cachePath, bytes)
+  writeFileAtomic(cachePath, bytes)
   return bytes
 }

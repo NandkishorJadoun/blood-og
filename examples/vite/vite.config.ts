@@ -10,8 +10,8 @@ export default defineConfig({
         jakarta: "../../assets/fonts/plus-jakarta-sans-latin-400-normal.woff",
         mono: "../../assets/fonts/ibm-plex-mono-latin-500-normal.woff",
       },
-      // Uncomment to pre-rasterize & pre-deflate a static SVG background for the <6ms fast path:
-      // background: "./og-bg.svg",
+      // Uncomment and supply your own SVG file (or raw SVG string) for the <6ms fast path:
+      // background: "<svg ...>...</svg>",
     }),
     cloudflare(),
   ],

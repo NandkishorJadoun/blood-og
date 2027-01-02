@@ -50,6 +50,56 @@ import { normalizeVNodeToElementNode } from './vnode.js'
 
 const textEncoder = new TextEncoder()
 
+function clampI16(val: number): number {
+  if (!Number.isFinite(val))
+    return 0
+  return Math.max(-32768, Math.min(32767, Math.round(val)))
+}
+
+function assertU16(name: string, val: number): void {
+  if (!Number.isInteger(val) || val < 0 || val > 0xFFFF) {
+    throw new RangeError(`cf-og: ${name} (${val}) is out of uint16 range [0, 65535]`)
+  }
+}
+
+const FONT_WEIGHT_KEYWORDS: Record<string, number> = {
+  thin: 100,
+  hairline: 100,
+  extralight: 200,
+  ultralight: 200,
+  light: 300,
+  normal: 400,
+  regular: 400,
+  medium: 500,
+  semibold: 600,
+  demibold: 600,
+  bold: 700,
+  extrabold: 800,
+  ultrabold: 800,
+  black: 900,
+  heavy: 900,
+}
+
+function parseFontWeight(val: number | string | undefined): number | undefined {
+  if (val == null)
+    return undefined
+  if (typeof val === 'number') {
+    return Number.isFinite(val)
+      ? val
+      : undefined
+  }
+  const s = String(val).trim().toLowerCase()
+  if (!s)
+    return undefined
+  const kw = FONT_WEIGHT_KEYWORDS[s]
+  if (kw !== undefined)
+    return kw
+  const n = Number(s)
+  return Number.isFinite(n)
+    ? n
+    : undefined
+}
+
 interface IRNode {
   kind: number
   flags: number
@@ -92,6 +142,7 @@ interface QueueItem {
   el: ElementNode
   inheritedColor: string
   inheritedFont: string
+  inheritedFontSize: number
   parentW: number
   parentH: number
   parentIsCol: boolean
@@ -147,15 +198,13 @@ export function compileTreeToIR({
     return { off, len: bytes.length }
   }
 
-  const resolveNodeFont = (style: StyleSpec, inheritedFont: string): number => {
+  const resolveNodeFont = (style: StyleSpec, inheritedFont: string, sizeCtx: PxContext): number => {
     const rawFam = style.fontFamily
       ? String(style.fontFamily).trim()
       : ''
     const fontName = rawFam || inheritedFont
-    const size = parsePx(style.fontSize, 20)
-    const weight = style.fontWeight != null
-      ? Number(style.fontWeight)
-      : undefined
+    const size = parsePx(style.fontSize, sizeCtx.fontSize ?? 20, sizeCtx)
+    const weight = parseFontWeight(style.fontWeight)
     const match = matchPrebakedFont(fontCatalog, fontName, size, weight)
     const matched = fontCatalog[match.index]
     if (matched) {
@@ -190,6 +239,7 @@ export function compileTreeToIR({
       el: tree,
       inheritedColor: '#181615',
       inheritedFont: defaultFont,
+      inheritedFontSize: 16,
       parentW: width,
       parentH: height,
       parentIsCol: false,
@@ -204,8 +254,30 @@ export function compileTreeToIR({
     const el = item.el
     const props = el.props ?? {}
     const style = props.style ?? {}
-    const ctxW: PxContext = { canvasW: width, canvasH: height, refSize: item.parentW }
-    const ctxH: PxContext = { canvasW: width, canvasH: height, refSize: item.parentH }
+    const fontSizeCtx: PxContext = {
+      canvasW: width,
+      canvasH: height,
+      refSize: item.inheritedFontSize,
+      fontSize: item.inheritedFontSize,
+      rootFontSize: 16,
+    }
+    const nodeFontSize = style.fontSize != null
+      ? parsePx(style.fontSize, item.inheritedFontSize, fontSizeCtx)
+      : item.inheritedFontSize
+    const ctxW: PxContext = {
+      canvasW: width,
+      canvasH: height,
+      refSize: item.parentW,
+      fontSize: nodeFontSize,
+      rootFontSize: 16,
+    }
+    const ctxH: PxContext = {
+      canvasW: width,
+      canvasH: height,
+      refSize: item.parentH,
+      fontSize: nodeFontSize,
+      rootFontSize: 16,
+    }
 
     const nodeName = props.name ?? props.id ?? null
     if (nodeName && !props.slot)
@@ -249,8 +321,8 @@ export function compileTreeToIR({
       ? item.inheritedColor
       : rawFgColor
     const bgRaw = style.backgroundColor ?? style.background ?? null
-    const rootGrad = ni === 0 && solidBg
-      ? parseLinearGradient(bgRaw)
+    const rootGrad = ni === 0 && kind === NODE_BOX && solidBg
+      ? parseLinearGradient(bgRaw, fgColor)
       : null
     let bgRgba = 0
     let effFgRgbaOverride: number | null = null
@@ -262,7 +334,7 @@ export function compileTreeToIR({
       rootGradAngle = rootGrad.angle
       flags |= FLAG_HAS_BG
     }
-    else if (bgRaw && !String(bgRaw).includes('gradient')) {
+    else if (bgRaw && !String(bgRaw).toLowerCase().includes('gradient')) {
       const bgVal = String(bgRaw).trim().toLowerCase() === 'currentcolor'
         ? fgColor
         : bgRaw
@@ -271,7 +343,7 @@ export function compileTreeToIR({
         flags |= FLAG_HAS_BG
     }
 
-    const border = parseBorder(style, fgColor)
+    const border = parseBorder(style, fgColor, ctxW)
     if (border.width > 0 && border.rgba >>> 24 > 0)
       flags |= FLAG_HAS_BORDER
 
@@ -280,25 +352,65 @@ export function compileTreeToIR({
     const absMargin = isAbs
       ? parseMargin(style, ctxW)
       : null
-    const gapVal = parsePx(style.gap, 0, ctxW)
-    const rowGap = parsePx(style.rowGap, gapVal, ctxH)
-    const colGap = parsePx(style.columnGap, gapVal, ctxW)
+    let gapRowDefault = 0
+    let gapColDefault = 0
+    if (style.gap != null) {
+      if (typeof style.gap === 'number') {
+        gapRowDefault = gapColDefault = parsePx(style.gap, 0, ctxW)
+      }
+      else {
+        const parts = String(style.gap).trim().split(/\s+/).filter(Boolean)
+        gapRowDefault = parsePx(parts[0], 0, ctxH)
+        gapColDefault = parts.length > 1
+          ? parsePx(parts[1], 0, ctxW)
+          : parsePx(parts[0], 0, ctxW)
+      }
+    }
+    const rowGap = parsePx(style.rowGap, gapRowDefault, ctxH)
+    const colGap = parsePx(style.columnGap, gapColDefault, ctxW)
     const gapMain = Math.max(0, Math.min(255, Math.round(isRow ? colGap : rowGap)))
     const gapCross = Math.max(0, Math.min(255, Math.round(isRow ? rowGap : colGap)))
 
+    const opNum = style.opacity != null
+      ? Number(style.opacity)
+      : Number.NaN
     const opacity
-      = style.opacity != null
-        ? Math.max(0, Math.min(255, Math.round(Number(style.opacity) * 255)))
+      = style.opacity != null && Number.isFinite(opNum)
+        ? Math.max(0, Math.min(255, Math.round(opNum * 255)))
         : 255
 
     let slotIdx = NONE_U16
     let staticStr = { off: 0, len: 0 }
     let fontSlot = 0
     let spriteIdx = NONE_U8
+    let lsQ8 = 0
     const baseOff = rootGrad ? rootGradAngle : 0
 
     if (kind === NODE_TEXT) {
-      fontSlot = resolveNodeFont(style, item.inheritedFont)
+      fontSlot = resolveNodeFont(style, item.inheritedFont, fontSizeCtx)
+      if (style.letterSpacing != null) {
+        const lsPx = parsePx(style.letterSpacing, 0, {
+          canvasW: width,
+          canvasH: height,
+          fontSize: nodeFontSize,
+          rootFontSize: 16,
+        })
+        if (Number.isFinite(lsPx) && lsPx !== 0) {
+          lsQ8 = Math.max(-32768, Math.min(32767, Math.round(lsPx * 256)))
+        }
+      }
+      if (style.lineHeight != null) {
+        const lhStr = String(style.lineHeight).trim()
+        const lhLow = lhStr.toLowerCase()
+        if (lhStr && lhLow !== 'normal' && lhLow !== 'inherit' && lhLow !== 'initial' && lhLow !== 'unset') {
+          const matched = fontCatalog[fontSlot]
+          emitWarning(
+            matched
+              ? `cf-og: runtime line-height "${lhStr}" is ignored; using baked font slot lineHeight (${matched.lineHeight}px). Configure fonts.${matched.font}.lineHeight in your cfOg() config instead.`
+              : `cf-og: runtime line-height "${lhStr}" is ignored; line-height comes from the baked font slot. Configure fonts.<name>.lineHeight in your cfOg() config instead.`,
+          )
+        }
+      }
       const slotName = props.slot ?? (props.name && el.children.length === 0
         ? props.name
         : null)
@@ -307,9 +419,12 @@ export function compileTreeToIR({
         staticStr = addStaticString(inlineValues[slotName] ?? '')
       }
       else {
-        const txt = el.children.map(c => (typeof c === 'string'
-          ? c
-          : '')).join('')
+        const collectNodeText = (node: ElementNode | string): string => {
+          if (typeof node === 'string')
+            return node
+          return (node.children ?? []).map(collectNodeText).join('')
+        }
+        const txt = el.children.map(collectNodeText).join('')
         if (txt.length > 0) {
           flags |= FLAG_STATIC_TEXT
           staticStr = addStaticString(txt)
@@ -349,34 +464,56 @@ export function compileTreeToIR({
     const maxH = rawMaxH > 0
       ? rawMaxH + extraH
       : 0
-    // Match CSS wrapping behavior: unconstrained text inside a parent with
-    // known inner width wraps to parentW instead of overflowing.
+    // Match CSS wrapping behavior: unconstrained text or flex-wrap rows inside
+    // a parent with known inner width wrap to parentW instead of overflowing.
     if (
-      kind === NODE_TEXT
+      (kind === NODE_TEXT || (kind === NODE_BOX && isRow && (flags & FLAG_FLEX_WRAP) !== 0))
       && nodeW === 0
       && maxW === 0
       && item.parentW > 0
-      && item.parentIsCol
     ) {
       maxW = Math.round(item.parentW)
     }
 
+    const effOuterW = nodeW > 0
+      ? nodeW
+      : (maxW > 0
+          ? (item.parentW > 0
+              ? Math.min(maxW, item.parentW)
+              : maxW)
+          : item.parentW)
+    const effOuterH = nodeH > 0
+      ? nodeH
+      : (maxH > 0
+          ? (item.parentH > 0
+              ? Math.min(maxH, item.parentH)
+              : maxH)
+          : item.parentH)
+
     let firstChild = NONE_U16
     let childCount = 0
     if (kind === NODE_BOX) {
-      const elemKids = (el.children ?? []).filter(
+      const rawElemKids = (el.children ?? []).filter(
         (c): c is ElementNode => c != null && typeof c === 'object',
-      ).map((kid): ElementNode => {
+      )
+      const marginRefSize = Math.max(0, effOuterW - pad.left - pad.right)
+      const kidMargins = rawElemKids.map((kid) => {
+        const ks = kid.props?.style ?? {}
+        if (String(ks.position ?? '').toLowerCase() === 'absolute')
+          return { top: 0, right: 0, bottom: 0, left: 0 }
+        return parseMargin(ks, {
+          canvasW: width,
+          canvasH: height,
+          refSize: marginRefSize,
+          fontSize: nodeFontSize,
+          rootFontSize: 16,
+        })
+      })
+      const elemKids = rawElemKids.map((kid, idx): ElementNode => {
         const ks = kid.props?.style ?? {}
         if (String(ks.position ?? '').toLowerCase() === 'absolute')
           return kid
-        const m = parseMargin(ks, {
-          canvasW: width,
-          canvasH: height,
-          refSize: nodeW > 0
-            ? nodeW - pad.left - pad.right
-            : item.parentW - pad.left - pad.right,
-        })
+        const m = kidMargins[idx]!
         if (m.top === 0 && m.right === 0 && m.bottom === 0 && m.left === 0)
           return kid
         const innerStyle: StyleSpec = { ...ks }
@@ -416,61 +553,128 @@ export function compileTreeToIR({
       if (elemKids.length > 0) {
         firstChild = queue.length
         childCount = elemKids.length
-        const innerW = (nodeW > 0
-          ? nodeW
-          : item.parentW) - pad.left - pad.right
-        const innerH = (nodeH > 0
-          ? nodeH
-          : item.parentH) - pad.top - pad.bottom
+        const innerW = Math.max(0, effOuterW - pad.left - pad.right)
+        const innerH = Math.max(0, effOuterH - pad.top - pad.bottom)
         // In a non-wrapping row, give flexGrow children the remaining width
         // after subtracting explicit-width siblings & gaps so they never push siblings off-screen.
         let growKidW = 0
+        let growKidRem = 0
+        let lastGrowIdx = -1
+        let rowNonGrowWrapW = innerW
         if (isRow && !(flags & FLAG_FLEX_WRAP)) {
           let fixedSum = 0
           let growSum = 0
-          for (const kid of elemKids) {
+          let flowCount = 0
+          const growCandidates: Array<{ idx: number, kg: number, maxW: number }> = []
+          for (let i = 0; i < rawElemKids.length; i++) {
+            const kid = rawElemKids[i]!
             const ks = kid.props?.style ?? {}
             if (String(ks.position ?? '').toLowerCase() === 'absolute')
               continue
+            flowCount++
+            const m = kidMargins[i]!
             const kg = Number(ks.flexGrow ?? 0)
-            const kw = Math.round(
-              parsePx(ks.width ?? kid.props?.width, 0, {
-                canvasW: width,
-                canvasH: height,
-                refSize: innerW,
-              }),
-            )
-            if (kg > 0)
+            const kidCtx: PxContext = {
+              canvasW: width,
+              canvasH: height,
+              refSize: innerW,
+              fontSize: nodeFontSize,
+              rootFontSize: 16,
+            }
+            const rawKw = Math.round(parsePx(ks.width ?? kid.props?.width, 0, kidCtx))
+            const rawKMaxW = Math.round(parsePx(ks.maxWidth ?? kid.props?.maxWidth, 0, kidCtx))
+            const kidIsContentBox = String(ks.boxSizing ?? 'border-box').trim().toLowerCase() === 'content-box'
+            let extraKW = 0
+            if (kidIsContentBox) {
+              const kp = parsePadding(ks, kidCtx)
+              const kb = parseBorder(ks, fgColor, kidCtx)
+              extraKW = kp.left + kp.right + kb.width * 2
+            }
+            const kw = rawKw > 0
+              ? rawKw + extraKW
+              : 0
+            const kMaxW = rawKMaxW > 0
+              ? rawKMaxW + extraKW
+              : 0
+            if (kg > 0) {
               growSum += kg
-            else if (kw > 0)
-              fixedSum += kw
+              lastGrowIdx = i
+              growCandidates.push({
+                idx: i,
+                kg,
+                maxW: kMaxW,
+              })
+            }
+            else if (kw > 0) {
+              fixedSum += kw + m.left + m.right
+            }
+            else {
+              fixedSum += m.left + m.right
+            }
           }
-          const gaps = elemKids.length > 1
-            ? gapMain * (elemKids.length - 1)
+          const gaps = flowCount > 1
+            ? gapMain * (flowCount - 1)
             : 0
+          rowNonGrowWrapW = Math.max(0, innerW - fixedSum - gaps)
           if (growSum > 0) {
-            growKidW = Math.max(0, Math.floor((innerW - fixedSum - gaps) / growSum))
+            // Water-fill explicit maxWidth caps so synthetic maxWidth on unconstrained
+            // growing siblings never clips space redistributed from capped siblings.
+            let free = Math.max(0, innerW - fixedSum - gaps)
+            const locked = new Set<number>()
+            while (growSum > 0) {
+              const share = Math.floor(free / growSum)
+              let lockedAny = false
+              for (const cand of growCandidates) {
+                if (locked.has(cand.idx) || cand.maxW <= 0)
+                  continue
+                if (share * cand.kg > cand.maxW) {
+                  locked.add(cand.idx)
+                  free = Math.max(0, free - cand.maxW)
+                  growSum -= cand.kg
+                  lockedAny = true
+                }
+              }
+              if (!lockedAny)
+                break
+            }
+            const unlocked = growCandidates.filter(c => !locked.has(c.idx))
+            lastGrowIdx = unlocked.length > 0
+              ? unlocked[unlocked.length - 1]!.idx
+              : -1
+            if (growSum > 0) {
+              growKidW = Math.floor(free / growSum)
+              growKidRem = Math.max(0, free - growKidW * growSum)
+            }
           }
         }
-        for (const kid of elemKids) {
+        for (let i = 0; i < elemKids.length; i++) {
+          const kid = elemKids[i]!
           const ks = kid.props?.style ?? {}
           const kg = Number(ks.flexGrow ?? 0)
           const kidParentW = growKidW > 0 && kg > 0
-            ? growKidW * kg
-            : Math.max(0, innerW)
-          if (growKidW > 0 && kg > 0 && !ks.maxWidth && !ks.width) {
-            kid.props = {
-              ...kid.props,
-              maxWidth: kidParentW,
-              style: { ...ks, maxWidth: kidParentW },
-            }
-          }
+            ? growKidW * kg + (i === lastGrowIdx
+              ? growKidRem
+              : 0)
+            : (isRow && !(flags & FLAG_FLEX_WRAP)
+                ? rowNonGrowWrapW
+                : innerW)
+          const nextKid = growKidW > 0 && kg > 0 && !ks.maxWidth && !ks.width
+            ? {
+                ...kid,
+                props: {
+                  ...kid.props,
+                  maxWidth: kidParentW,
+                  style: { ...ks, maxWidth: kidParentW },
+                },
+              }
+            : kid
           queue.push({
-            el: kid,
+            el: nextKid,
             inheritedColor: fgColor,
             inheritedFont: style.fontFamily
               ? String(style.fontFamily).trim()
               : item.inheritedFont,
+            inheritedFontSize: nodeFontSize,
             parentW: Math.max(0, kidParentW),
             parentH: Math.max(0, innerH),
             parentIsCol: !isRow,
@@ -481,7 +685,31 @@ export function compileTreeToIR({
     }
 
     const effFgRgba = effFgRgbaOverride ?? parseColorRgba(fgColor)
-    const effRadius = Math.max(0, Math.min(255, Math.round(parsePx(style.borderRadius, 0))))
+    const rawRadius = style.borderRadius != null
+      ? String(style.borderRadius).trim()
+      : ''
+    let effRadiusPx = 0
+    if (rawRadius) {
+      if (rawRadius.endsWith('%')) {
+        const pct = Number.parseFloat(rawRadius)
+        if (Number.isFinite(pct) && pct > 0) {
+          if (nodeW > 0 && nodeH > 0) {
+            effRadiusPx = (pct / 100) * Math.min(nodeW, nodeH)
+          }
+          else if (pct >= 50) {
+            // Auto-sized pills/circles: Blood clamps u8 radius to min(w, h) / 2.
+            effRadiusPx = 255
+          }
+          else if (nodeW > 0 || nodeH > 0) {
+            effRadiusPx = (pct / 100) * Math.max(nodeW, nodeH)
+          }
+        }
+      }
+      else {
+        effRadiusPx = parsePx(style.borderRadius, 0, ctxW)
+      }
+    }
+    const effRadius = Math.max(0, Math.min(255, Math.round(effRadiusPx)))
 
     nodes[ni] = {
       kind,
@@ -496,12 +724,12 @@ export function compileTreeToIR({
       firstChild,
       childCount,
       fontSlot,
-      x: Math.round(parsePx(style.left ?? style.x ?? props.x, 0, ctxW)) + (absMargin?.left ?? 0),
-      y: Math.round(parsePx(style.top ?? style.y ?? props.y, 0, ctxH)) + (absMargin?.top ?? 0),
-      width: nodeW,
-      height: nodeH,
-      maxWidth: maxW,
-      maxHeight: maxH,
+      x: clampI16(Math.round(parsePx(style.left ?? style.x ?? props.x, 0, ctxW)) + (absMargin?.left ?? 0)),
+      y: clampI16(Math.round(parsePx(style.top ?? style.y ?? props.y, 0, ctxH)) + (absMargin?.top ?? 0)),
+      width: clampI16(nodeW),
+      height: clampI16(nodeH),
+      maxWidth: clampI16(maxW),
+      maxHeight: clampI16(maxH),
       padTop: pad.top,
       padRight: pad.right,
       padBottom: pad.bottom,
@@ -515,12 +743,19 @@ export function compileTreeToIR({
       borderRgba: border.rgba,
       opacity,
       spriteIdx,
-      lsQ8: 0,
-      baseOff,
+      lsQ8: clampI16(lsQ8),
+      baseOff: clampI16(baseOff),
       staticStrOff: staticStr.off,
       staticStrLen: staticStr.len,
     }
   }
+
+  assertU16('manifest width', width)
+  assertU16('manifest height', height)
+  assertU16('manifest nodeCount', nodes.length)
+  assertU16('manifest slotCount', slotNames.length)
+  assertU16('manifest bandHeight', bandHeight)
+  assertU16('manifest staticStrLen', staticStrLen)
 
   const header = new Uint8Array(32)
   const hdv = new DataView(header.buffer)
@@ -642,9 +877,27 @@ function compileTreeToRuntimeIR(
       totalPayload += 5
     }
     else if (typeof raw === 'object' && 'data' in raw && raw.data) {
+      if (
+        !Number.isInteger(raw.width)
+        || !Number.isInteger(raw.height)
+        || raw.width <= 0
+        || raw.height <= 0
+        || raw.width > 0xFFFF
+        || raw.height > 0xFFFF
+      ) {
+        throw new RangeError(
+          `cf-og: RGBA image slot "${name}" dimensions must be integers in [1, 65535] (got ${raw.width}x${raw.height})`,
+        )
+      }
       const px = raw.data instanceof Uint8Array
         ? raw.data
         : new Uint8Array(raw.data)
+      const expectedBytes = raw.width * raw.height * 4
+      if (px.length < expectedBytes) {
+        throw new RangeError(
+          `cf-og: RGBA image slot "${name}" buffer length (${px.length}) is smaller than ${raw.width}x${raw.height}x4 (${expectedBytes})`,
+        )
+      }
       const buf = new Uint8Array(4 + px.length)
       const dv = new DataView(buf.buffer)
       dv.setUint16(0, raw.width, true)

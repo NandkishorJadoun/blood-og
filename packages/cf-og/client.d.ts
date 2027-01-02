@@ -12,8 +12,8 @@ declare module 'virtual:cf-og' {
   export const meta: CfOgMeta
   export const renderer: HtmlOgRenderer
 
-  // Present when using `background` in `cfOg(...)`
-  export const template: Uint8Array
+  // Present when using `background` in `cfOg(...)`; otherwise `undefined`.
+  export const template: Uint8Array | undefined
 
   /** Render an HTML string or JSX element to a PNG Response. */
   export class ImageResponse extends BaseImageResponse {

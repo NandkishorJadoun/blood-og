@@ -7,4 +7,4 @@ Minimal Cloudflare Workers + Vite setup passing JSX directly into `new ImageResp
 - `tsconfig.json` — enables `"jsx": "react-jsx"`. Works with your existing React, Preact (`"jsxImportSource": "preact"`), or Hono JSX (`"jsxImportSource": "hono/jsx"`) setup with zero extra `cf-og` runtime dependencies.
 - `env.d.ts` — references `cf-og/vite/client` for `virtual:cf-og` types.
 
-To enable the pre-compressed dirty-band fast path, uncomment `background: "./og-bg.svg"` in `vite.config.ts`.
+To enable the pre-compressed dirty-band fast path, set `background` in `vite.config.ts` to a path to your own SVG file or a raw SVG string.

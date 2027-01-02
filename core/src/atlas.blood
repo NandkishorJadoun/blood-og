@@ -16,12 +16,23 @@ fn sprite_table_off(atlas: [u8]) -> u64 {
     rd_u32_le(atlas, 24).to_u64()
 }
 
+fn font_entry_valid(atlas: [u8], slot: u64) -> bool {
+    if atlas.len() < ATLAS_HDR_SIZE {
+        return false
+    }
+    let font_count = rd_u16_le(atlas, 6).to_u64()
+    if slot >= font_count {
+        return false
+    }
+    let fo = font_entry_off(atlas, slot)
+    fo <= atlas.len() && FONT_ENTRY_SIZE <= atlas.len() - fo
+}
+
 // Binary search for `cp` in sorted glyph table slice belonging to `slot`.
 // Returns byte offset of the 16-byte glyph entry, or 0 if not found.
 @overflow(wrap)
 fn find_glyph_off(atlas: [u8], slot: u64, cp: u32) -> u64 {
-    let font_count = rd_u16_le(atlas, 6).to_u64()
-    if slot >= font_count {
+    if !font_entry_valid(atlas, slot) {
         return 0
     }
     let fo = font_entry_off(atlas, slot)
@@ -31,6 +42,13 @@ fn find_glyph_off(atlas: [u8], slot: u64, cp: u32) -> u64 {
         return 0
     }
     let base = glyph_table_off(atlas)
+    if base > atlas.len() || first > (atlas.len() - base) / GLYPH_ENTRY_SIZE {
+        return 0
+    }
+    let max_count = (atlas.len() - base) / GLYPH_ENTRY_SIZE - first
+    if count > max_count {
+        return 0
+    }
     loop (lo: u64 = 0, hi: u64 = count) {
         if lo >= hi {
             break 0
@@ -62,7 +80,12 @@ fn next_codepoint(data: [u8], pos: u64, end: u64, upper: bool) -> (u32, u64) {
     } else if (b0 & 0xE0u8) == 0xC0u8 && pos + 1 < end {
         let b1 = data[pos + 1].to_u32() & 0x3Fu32
         let cp = ((b0.to_u32() & 0x1Fu32) << 6u32) | b1
-        (cp, pos + 2)
+        let up_cp = if upper && cp >= 0xE0u32 && cp <= 0xFEu32 && cp != 0xF7u32 {
+            cp - 32u32
+        } else {
+            cp
+        }
+        (up_cp, pos + 2)
     } else if (b0 & 0xF0u8) == 0xE0u8 && pos + 2 < end {
         let b1 = data[pos + 1].to_u32() & 0x3Fu32
         let b2 = data[pos + 2].to_u32() & 0x3Fu32
@@ -81,6 +104,9 @@ fn next_codepoint(data: [u8], pos: u64, end: u64, upper: bool) -> (u32, u64) {
 
 @overflow(wrap)
 fn glyph_adv_q4(atlas: [u8], slot: u64, cp: u32) -> i64 {
+    if !font_entry_valid(atlas, slot) {
+        return 0
+    }
     let go = find_glyph_off(atlas, slot, cp)
     if go != 0 {
         rd_u16_le(atlas, go + 12).to_i64()
@@ -92,8 +118,7 @@ fn glyph_adv_q4(atlas: [u8], slot: u64, cp: u32) -> i64 {
 
 @overflow(wrap)
 fn font_line_h(atlas: [u8], slot: u64) -> i64 {
-    let font_count = rd_u16_le(atlas, 6).to_u64()
-    if slot >= font_count {
+    if !font_entry_valid(atlas, slot) {
         return 0
     }
     rd_u16_le(atlas, font_entry_off(atlas, slot) + 2).to_i64()
@@ -101,17 +126,23 @@ fn font_line_h(atlas: [u8], slot: u64) -> i64 {
 
 @overflow(wrap)
 fn font_ascent(atlas: [u8], slot: u64) -> i64 {
-    let font_count = rd_u16_le(atlas, 6).to_u64()
-    if slot >= font_count {
+    if !font_entry_valid(atlas, slot) {
         return 0
     }
     rd_i16_le(atlas, font_entry_off(atlas, slot) + 4)
 }
 
 @overflow(wrap)
+fn font_descent(atlas: [u8], slot: u64) -> i64 {
+    if !font_entry_valid(atlas, slot) {
+        return 0
+    }
+    rd_i16_le(atlas, font_entry_off(atlas, slot) + 6)
+}
+
+@overflow(wrap)
 fn font_base_ls_q8(atlas: [u8], slot: u64) -> i64 {
-    let font_count = rd_u16_le(atlas, 6).to_u64()
-    if slot >= font_count {
+    if !font_entry_valid(atlas, slot) {
         return 0
     }
     rd_i16_le(atlas, font_entry_off(atlas, slot) + 10)
@@ -141,6 +172,57 @@ fn measure_span_px(
     if pen_q8 <= 0 { 0 } else { (pen_q8 + 255) / 256 }
 }
 
+// Trim `[start, end)` so it plus the ellipsis glyph `…` fits within `max_w` px.
+// Returns `(eff_end, total_px, has_ellipsis)` where `total_px` includes `…` when present
+// (matching `blit_span_rgb`'s exact pen accumulation including trailing `ls_q8` before `…`).
+@overflow(wrap)
+fn fit_ellipsis_span(
+    atlas: [u8],
+    slot: u64,
+    data: [u8],
+    start: u64,
+    end: u64,
+    max_w: i64,
+    upper: bool,
+    extra_ls_q8: i64,
+) -> (u64, i64, bool) {
+    let ego = find_glyph_off(atlas, slot, ELLIPSIS_CP)
+    if ego == 0 {
+        let lw = measure_span_px(atlas, slot, data, start, end, upper, extra_ls_q8)
+        return (end, lw, false)
+    }
+    let base_ls_q8 = font_base_ls_q8(atlas, slot)
+    let ls_q8 = if extra_ls_q8 != 0 { extra_ls_q8 } else { base_ls_q8 }
+    let ell_q8 = rd_u16_le(atlas, ego + 12).to_i64() * 16
+    let max_q8 = if max_w >= 0 { max_w * 256 } else { 1073741824 }
+
+    let (fit_end, fit_pen_q8) = loop (
+        pos: u64 = start,
+        pen_q8: i64 = 0,
+        best_end: u64 = start,
+        best_pen_q8: i64 = 0,
+    ) {
+        if pos >= end {
+            break (best_end, best_pen_q8)
+        }
+        let b = data[pos]
+        let (cp, next) = next_codepoint(data, pos, end, upper)
+        let adv_q4 = glyph_adv_q4(atlas, slot, cp)
+        let next_pen = pen_q8 + adv_q4 * 16 + ls_q8
+        if next_pen + ell_q8 > max_q8 {
+            break (best_end, best_pen_q8)
+        }
+        if b == 0x20u8 {
+            continue(next, next_pen, best_end, best_pen_q8)
+        } else {
+            continue(next, next_pen, next, next_pen)
+        }
+    }
+    let total_q8 = fit_pen_q8 + ell_q8
+    let total_px = if total_q8 <= 0 { 0 } else { (total_q8 + 255) / 256 }
+    (fit_end, total_px, true)
+}
+
 @overflow(wrap)
 fn blit_glyph_rgb(
     mut raw: [u8],
@@ -165,6 +247,11 @@ fn blit_glyph_rgb(
         return
     }
     let is_alpha8 = (atlas[go + 14] & GFLAG_ALPHA8) != 0u8
+    let px_count = (gw * gh).to_u64()
+    let needed = if is_alpha8 { px_count } else { (px_count + 1) >> 1 }
+    if pix_off > atlas.len() || needed > atlas.len() - pix_off {
+        return
+    }
     let row_bytes = width.to_u64() * 3
 
     for py in 0..gh {
@@ -216,6 +303,9 @@ priv fn blit_span_rgb(
 ) {
     let fa = mul255(rgba_a(color_rgba), opacity)
     if fa == 0 {
+        return
+    }
+    if !font_entry_valid(atlas, slot) {
         return
     }
     let fr = rgba_r(color_rgba)
@@ -272,7 +362,7 @@ fn next_wrapped_line(
 ) -> (u64, u64, bool) {
     let base_ls_q8 = font_base_ls_q8(atlas, slot)
     let ls_q8 = if extra_ls_q8 != 0 { extra_ls_q8 } else { base_ls_q8 }
-    let max_q8 = if max_w > 0 { max_w * 256 } else { 1073741824 }
+    let max_q8 = if max_w >= 0 { max_w * 256 } else { 1073741824 }
     loop (pos: u64 = start, pen_q8: i64 = 0, last_space: u64 = 0, last_space_next: u64 = 0) {
         if pos >= end {
             break (end, end, false)

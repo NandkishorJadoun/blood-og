@@ -281,4 +281,69 @@ describe('vNode IR & Wasm render parity', () => {
     expect(new Uint8Array(await httpRes.arrayBuffer())).toEqual(htmlRes.png)
     expect(renderer.memoryBytes() - memBefore).toBe(0)
   })
+
+  it('promotes text-only fragment roots to text nodes', () => {
+    const fragText = normalizeVNodeToElementNode({
+      type: Fragment,
+      props: {
+        children: ['Hello ', 'world'],
+      },
+    })
+    expect(fragText.type).toBe('text')
+    expect(fragText.children).toEqual(['Hello ', 'world'])
+  })
+
+  it('skips style, script, noscript, and head VNodes', () => {
+    const node = normalizeVNodeToElementNode({
+      type: 'div',
+      props: {
+        children: [
+          {
+            type: 'head',
+            props: { children: 'head-text' },
+          },
+          {
+            type: 'style',
+            props: { children: '.a{color:red}' },
+          },
+          {
+            type: 'script',
+            props: { children: 'alert(1)' },
+          },
+          {
+            type: 'noscript',
+            props: { children: 'nojs' },
+          },
+          {
+            type: 'span',
+            props: { children: 'Visible' },
+          },
+        ],
+      },
+    })
+    expect(node.children).toHaveLength(1)
+    expect(node.children[0]).toMatchObject({
+      type: 'text',
+      children: ['Visible'],
+    })
+  })
+
+  it('merges style arrays and normalizes webkit-line-clamp to WebkitLineClamp', () => {
+    const node = normalizeVNodeToElementNode({
+      type: 'p',
+      props: {
+        style: [
+          { color: '#111' },
+          null,
+          false,
+          { 'webkit-line-clamp': 3, 'color': '#fff' },
+        ],
+        children: 'Clamped',
+      },
+    })
+    expect(node.props.style).toEqual({
+      color: '#fff',
+      WebkitLineClamp: 3,
+    })
+  })
 })

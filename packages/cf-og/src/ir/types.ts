@@ -184,6 +184,8 @@ export interface PxContext {
   canvasW: number
   canvasH: number
   refSize?: number
+  fontSize?: number
+  rootFontSize?: number
 }
 
 export interface LinearGradient {

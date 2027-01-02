@@ -27,11 +27,25 @@ function isVNodeLike(value: unknown): value is OgVNode {
 }
 
 function normalizeStyleValue(raw: unknown): StyleSpec | undefined {
-  if (raw == null)
+  if (raw == null || raw === false)
     return undefined
   if (typeof raw === 'string')
     return parseInlineStyle(raw)
-  if (typeof raw !== 'object' || Array.isArray(raw))
+  if (Array.isArray(raw)) {
+    const merged: StyleSpec = {}
+    let hasAny = false
+    for (const item of raw) {
+      const part = normalizeStyleValue(item)
+      if (part) {
+        Object.assign(merged, part)
+        hasAny = true
+      }
+    }
+    return hasAny
+      ? merged
+      : undefined
+  }
+  if (typeof raw !== 'object')
     return undefined
   const out: StyleSpec = {}
   for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
@@ -40,7 +54,9 @@ function normalizeStyleValue(raw: unknown): StyleSpec | undefined {
     const normKey = key.includes('-')
       ? camelCaseCss(key)
       : key
-    out[normKey] = val
+    out[normKey === 'webkitLineClamp'
+      ? 'WebkitLineClamp'
+      : normKey] = val
   }
   return out
 }
@@ -135,7 +151,7 @@ function normalizeVNodeList(vnode: OgVNode): Array<ElementNode | string> {
   const tag = type.toLowerCase()
   if (tag === 'br')
     return ['\n']
-  if (tag === 'svg')
+  if (tag === 'svg' || tag === 'style' || tag === 'script' || tag === 'noscript' || tag === 'head')
     return []
 
   const props: ElementProps = {}
@@ -168,11 +184,9 @@ export function normalizeVNodeToElementNode(input: OgVNode): ElementNode {
   }
 
   const nodes = normalizeVNodeList(input)
-  for (const ch of nodes) promoteTextBoxes(ch)
-
   const first = nodes[0]
-  if (nodes.length === 1 && first && typeof first === 'object') {
-    return first
-  }
-  return { type: 'box', props: {}, children: nodes }
+  const tree: ElementNode = nodes.length === 1 && first && typeof first === 'object'
+    ? first
+    : { type: 'box', props: {}, children: nodes }
+  return promoteTextBoxes(tree, true) as ElementNode
 }

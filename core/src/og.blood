@@ -33,6 +33,26 @@ fn node_off(nodes_base: u64, ni: u64) -> u64 {
     nodes_base + ni * NODE_STRIDE
 }
 
+fn node_bw(manifest: [u8], no: u64) -> i64 {
+    if (manifest[no + 1] & FLAG_HAS_BORDER) != 0u8 {
+        manifest[no + 34].to_i64()
+    } else {
+        0
+    }
+}
+
+fn sprite_entry_valid(atlas: [u8], spr_idx: u64) -> bool {
+    let spr_cnt = rd_u16_le(atlas, 20).to_u64()
+    if spr_idx >= spr_cnt {
+        return false
+    }
+    let st_off = sprite_table_off(atlas)
+    if st_off > atlas.len() || spr_idx >= (atlas.len() - st_off) / SPRITE_ENTRY_SIZE {
+        return false
+    }
+    true
+}
+
 fn lay_get(scratch: [u32], ni: u64, field: u64) -> i64 {
     u32_to_i64(scratch[ni * LAY_STRIDE + field])
 }
@@ -64,6 +84,186 @@ fn resolve_text_source(
     } else {
         (0, 0)
     }
+}
+
+// Re-measure a `NODE_TEXT` for a new border-box width `nw`, clamping updated height to `max_h`.
+// Returns true if the node's layout height changed.
+@overflow(wrap)
+fn remeasure_text_node(
+    atlas: [u8],
+    manifest: [u8],
+    str_table_off: u64,
+    mut scratch: [u32],
+    kn: u64,
+    kno: u64,
+    nw: i64,
+) -> bool {
+    let k_upper = (manifest[kno + 1] & FLAG_UPPERCASE) != 0u8
+    let k_ml = manifest[kno + 3].to_u64()
+    let k_ls = rd_i16_le(manifest, kno + 52)
+    let k_bw = node_bw(manifest, kno)
+    let k_pt = manifest[kno + 28].to_i64() + k_bw
+    let k_pr = manifest[kno + 29].to_i64() + k_bw
+    let k_pb = manifest[kno + 30].to_i64() + k_bw
+    let k_pl = manifest[kno + 31].to_i64() + k_bw
+    let inner_kw = if nw > k_pl + k_pr { nw - k_pl - k_pr } else { 0 }
+    let (so, se) = resolve_text_source(manifest, kno, str_table_off)
+    let fs = rd_u16_le(manifest, kno + 14).to_u64()
+    let (lc, wd, _ov) = measure_wrapped_text(atlas, fs, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
+    lay_set(mut scratch, kn, 5, fs.to_i64())
+    lay_set(mut scratch, kn, 6, lc.to_i64())
+    lay_set(mut scratch, kn, 7, wd)
+    if rd_i16_le(manifest, kno + 22) <= 0 {
+        let old_h = lay_get(scratch, kn, 3)
+        let ch = lc.to_i64() * font_line_h(atlas, fs) + k_pt + k_pb
+        let k_max_h = rd_i16_le(manifest, kno + 26)
+        let fh = if k_max_h > 0 && ch > k_max_h { k_max_h } else { ch }
+        lay_set(mut scratch, kn, 3, fh)
+        fh != old_h
+    } else {
+        false
+    }
+}
+
+// Re-measure a widened child (direct `NODE_TEXT`, or single-text-child `NODE_BOX`
+// such as a margin-wrapped text node emitted by `emit.ts`).
+// Returns true if the child's layout height changed.
+@overflow(wrap)
+fn remeasure_after_widen(
+    atlas: [u8],
+    manifest: [u8],
+    nodes_base: u64,
+    node_count: u64,
+    str_table_off: u64,
+    mut scratch: [u32],
+    kn: u64,
+    kno: u64,
+    nw: i64,
+) -> bool {
+    let kind = manifest[kno]
+    if kind == NODE_TEXT {
+        remeasure_text_node(atlas, manifest, str_table_off, mut scratch, kn, kno, nw)
+    } else if kind == NODE_BOX && rd_i16_le(manifest, kno + 22) <= 0 {
+        let first = rd_u16_le(manifest, kno + 10).to_u64()
+        let count = rd_u16_le(manifest, kno + 12).to_u64()
+        if first != NONE_U16 && count == 1 && first < node_count {
+            let cn = first
+            let cno = node_off(nodes_base, cn)
+            let c_abs = (manifest[cno + 1] & FLAG_POS_ABS) != 0u8
+            let c_vis = lay_get(scratch, cn, 4) != 0
+            if !c_abs && c_vis && manifest[cno] == NODE_TEXT && rd_i16_le(manifest, cno + 20) <= 0 {
+                let b_bw = node_bw(manifest, kno)
+                let b_pt = manifest[kno + 28].to_i64() + b_bw
+                let b_pr = manifest[kno + 29].to_i64() + b_bw
+                let b_pb = manifest[kno + 30].to_i64() + b_bw
+                let b_pl = manifest[kno + 31].to_i64() + b_bw
+                let inner_bw = if nw > b_pl + b_pr { nw - b_pl - b_pr } else { 0 }
+                let c_max_w = rd_i16_le(manifest, cno + 24)
+                let cw = if c_max_w > 0 && inner_bw > c_max_w { c_max_w } else { inner_bw }
+                let c_old_w = lay_get(scratch, cn, 2)
+                if cw != c_old_w {
+                    let _ = remeasure_text_node(atlas, manifest, str_table_off, mut scratch, cn, cno, cw)
+                    let c_wd = lay_get(scratch, cn, 7)
+                    let c_bw = node_bw(manifest, cno)
+                    let c_pl = manifest[cno + 31].to_i64() + c_bw
+                    let c_pr = manifest[cno + 29].to_i64() + c_bw
+                    let c_fit_w = c_wd + c_pl + c_pr
+                    let c_fw = if c_fit_w > cw { cw } else { c_fit_w }
+                    lay_set(mut scratch, cn, 2, c_fw)
+                    let old_bh = lay_get(scratch, kn, 3)
+                    let new_ch = lay_get(scratch, cn, 3)
+                    let raw_bh = new_ch + b_pt + b_pb
+                    let b_max_h = rd_i16_le(manifest, kno + 26)
+                    let new_bh = if b_max_h > 0 && raw_bh > b_max_h { b_max_h } else { raw_bh }
+                    lay_set(mut scratch, kn, 3, new_bh)
+                    return new_bh != old_bh
+                }
+            }
+        }
+        false
+    } else {
+        false
+    }
+}
+
+// Distribute `free_main` across visible non-absolute children with `flexGrow > 0`
+// in `[start_ci, end_ci)`, clamping to `max_w`/`max_h` and giving the integer
+// division remainder (and any space freed by earlier capped siblings) to the last
+// growing child. Returns remaining unallocated `eff_free_main`.
+@overflow(wrap)
+fn distribute_flex_grow_range(
+    atlas: [u8],
+    manifest: [u8],
+    nodes_base: u64,
+    node_count: u64,
+    str_table_off: u64,
+    mut scratch: [u32],
+    first: u64,
+    start_ci: u64,
+    end_ci: u64,
+    is_row: bool,
+    free_main: i64,
+    total_grow: i64,
+) -> i64 {
+    if total_grow <= 0 || free_main <= 0 {
+        return free_main
+    }
+    let last_grow_ci = loop (ci: u64 = start_ci, last: u64 = end_ci) {
+        if ci >= end_ci {
+            break last
+        }
+        let kn = first + ci
+        let kno = node_off(nodes_base, kn)
+        let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+        let k_vis = lay_get(scratch, kn, 4) != 0
+        let fg = manifest[kno + 7].to_i64()
+        if !k_abs && k_vis && fg > 0 {
+            continue(ci + 1, ci)
+        } else {
+            continue(ci + 1, last)
+        }
+    }
+    if last_grow_ci >= end_ci {
+        return free_main
+    }
+    let distributed = loop (ci: u64 = start_ci, dist: i64 = 0) {
+        if ci >= end_ci {
+            break dist
+        }
+        let kn = first + ci
+        let kno = node_off(nodes_base, kn)
+        let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+        let k_vis = lay_get(scratch, kn, 4) != 0
+        let fg = manifest[kno + 7].to_i64()
+        if !k_abs && k_vis && fg > 0 {
+            let rem = free_main - dist
+            let raw_add = if ci == last_grow_ci { rem } else { (free_main * fg) / total_grow }
+            let clamped_add = if raw_add > rem { rem } else if raw_add < 0 { 0 } else { raw_add }
+            let old_main = if is_row { lay_get(scratch, kn, 2) } else { lay_get(scratch, kn, 3) }
+            let max_k = if is_row { rd_i16_le(manifest, kno + 24) } else { rd_i16_le(manifest, kno + 26) }
+            let cand = old_main + clamped_add
+            let new_main = if max_k > 0 && cand > max_k {
+                if old_main > max_k { old_main } else { max_k }
+            } else {
+                cand
+            }
+            let actual_add = new_main - old_main
+            if actual_add > 0 {
+                if is_row {
+                    lay_set(mut scratch, kn, 2, new_main)
+                    let _ = remeasure_after_widen(atlas, manifest, nodes_base, node_count, str_table_off, mut scratch, kn, kno, new_main)
+                } else {
+                    lay_set(mut scratch, kn, 3, new_main)
+                }
+                continue(ci + 1, dist + actual_add)
+            } else {
+                continue(ci + 1, dist)
+            }
+        } else {
+            continue(ci + 1, dist)
+        }
+    }
+    if free_main > distributed { free_main - distributed } else { 0 }
 }
 
 // ---------------------------------------------------------------------------
@@ -98,6 +298,9 @@ pub fn og_render(
 
     let width_u32 = rd_u16_le(manifest, 8)
     let height_u32 = rd_u16_le(manifest, 10)
+    if width_u32 == 0u32 || height_u32 == 0u32 {
+        return 0u32
+    }
     let width = width_u32.to_i64()
     let height = height_u32.to_i64()
     let row_bytes = width_u32.to_u64() * 3
@@ -118,6 +321,9 @@ pub fn og_render(
         let mh = rd_u16_le(manifest, 18).to_u64()
         if mh > 0 { mh } else { 16 }
     }
+    if band_h == 0 {
+        return 0u32
+    }
     let band_count = if has_tpl {
         rd_u16_le(template, 14).to_u64()
     } else {
@@ -133,6 +339,9 @@ pub fn og_render(
     let slot_count = rd_u16_le(manifest, 14).to_u64()
     let debug_color = rd_u32_le(manifest, 20)
     let nodes_base = rd_u32_le(manifest, 24).to_u64()
+    if nodes_base > manifest.len() || node_count > (manifest.len() - nodes_base) / NODE_STRIDE {
+        return 0u32
+    }
     let str_table_off = nodes_base + node_count * NODE_STRIDE
 
     let root_bg_c0 = if node_count > 0 && ((manifest[nodes_base + 1] & FLAG_HAS_BG) != 0u8 || has_root_grad) {
@@ -161,10 +370,30 @@ pub fn og_render(
     let slt_base = dirty_base + band_count
     let needed_scratch = slt_base + slot_count * SLT_STRIDE
     if raw.len() < raw_len || band_buf.len() < band_h * row_stride
-        || (has_tpl && template.len() < tpl_raw_off + raw_len)
         || manifest.len() < str_table_off
         || scratch.len() < needed_scratch {
         return 0u32
+    }
+    if has_tpl {
+        if tpl_raw_off > template.len() || raw_len > template.len() - tpl_raw_off {
+            return 0u32
+        }
+        if tpl_band_off > template.len() || band_count > (template.len() - tpl_band_off) / BAND_ENTRY_SIZE {
+            return 0u32
+        }
+        for b in 0u64..band_count {
+            let be = tpl_band_off + b * BAND_ENTRY_SIZE
+            let def_off = rd_u32_le(template, be).to_u64()
+            let def_len = rd_u32_le(template, be + 4).to_u64()
+            let y_start = rd_u16_le(template, be + 12).to_u64()
+            let y_count = rd_u16_le(template, be + 14).to_u64()
+            if y_count > band_h || y_start > height_u32.to_u64() || y_count > height_u32.to_u64() - y_start {
+                return 0u32
+            }
+            if tpl_deflate_off > template.len() || def_off > template.len() - tpl_deflate_off || def_len > template.len() - tpl_deflate_off - def_off {
+                return 0u32
+            }
+        }
     }
     // Minimum space for PNG header (33) + IDAT header (8) + zlib hdr (2)
     // + final stored block (5) + adler32 (4) + IDAT CRC (4) + IEND (12).
@@ -241,15 +470,20 @@ pub fn og_render(
         let exp_h = rd_i16_le(manifest, no + 22)
         let max_w = rd_i16_le(manifest, no + 24)
         let max_h = rd_i16_le(manifest, no + 26)
-        let pad_t = manifest[no + 28].to_i64()
-        let pad_r = manifest[no + 29].to_i64()
-        let pad_b = manifest[no + 30].to_i64()
-        let pad_l = manifest[no + 31].to_i64()
+        let bw = node_bw(manifest, no)
+        let pad_t = manifest[no + 28].to_i64() + bw
+        let pad_r = manifest[no + 29].to_i64() + bw
+        let pad_b = manifest[no + 30].to_i64() + bw
+        let pad_l = manifest[no + 31].to_i64() + bw
         let gap_main = manifest[no + 32].to_i64()
         let gap_cross = manifest[no + 33].to_i64()
         let ls_q8 = rd_i16_le(manifest, no + 52)
         let avail_box_w = if exp_w > 0 { exp_w } else if max_w > 0 { max_w } else { 0 }
-        let avail_inner_w = if avail_box_w > pad_l + pad_r { avail_box_w - pad_l - pad_r } else { 0 }
+        let avail_inner_w = if avail_box_w > 0 {
+            if avail_box_w > pad_l + pad_r { avail_box_w - pad_l - pad_r } else { 0 }
+        } else {
+            -1
+        }
 
         if !ovr_vis {
             lay_set(mut scratch, ni, 2, 0)
@@ -278,9 +512,9 @@ pub fn og_render(
             }
         } else if kind == NODE_IMAGE {
             let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
+            let valid_slot = slot_idx != NONE_U16 && slot_idx < slot_count
             let spr_idx = sty_get(scratch, sty_base, ni, 4).to_u64()
-            let spr_cnt = rd_u16_le(atlas, 20).to_u64()
-            let mut_ok = if slot_idx != NONE_U16 {
+            let mut_ok = if valid_slot {
                 let sk = scratch[slt_base + slot_idx * SLT_STRIDE]
                 let sl = scratch[slt_base + slot_idx * SLT_STRIDE + 2].to_u64()
                 if sk == PSLOT_RGBA.to_u32() && sl >= 4 {
@@ -288,26 +522,35 @@ pub fn og_render(
                 } else if sk == PSLOT_SPRITE.to_u32() && sl >= 2 {
                     true
                 } else {
-                    spr_idx < spr_cnt
+                    sprite_entry_valid(atlas, spr_idx)
                 }
             } else {
-                spr_idx < spr_cnt
+                sprite_entry_valid(atlas, spr_idx)
             }
             if !mut_ok && hide_empty {
                 lay_set(mut scratch, ni, 2, 0)
                 lay_set(mut scratch, ni, 3, 0)
                 lay_set(mut scratch, ni, 4, 0)
             } else {
-                let (nat_w, nat_h) = if slot_idx != NONE_U16 && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_RGBA.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 4u32 {
+                let (nat_w, nat_h) = if valid_slot && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_RGBA.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 4u32 {
                     let doff = scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()
-                    (rd_u16_le(payload, doff).to_i64(), rd_u16_le(payload, doff + 2).to_i64())
+                    if doff <= payload.len() && 4 <= payload.len() - doff {
+                        (rd_u16_le(payload, doff).to_i64(), rd_u16_le(payload, doff + 2).to_i64())
+                    } else {
+                        (0i64, 0i64)
+                    }
                 } else {
-                    let eff_spr = if slot_idx != NONE_U16 && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_SPRITE.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 2u32 {
-                        rd_u16_le(payload, scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()).to_u64()
+                    let eff_spr = if valid_slot && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_SPRITE.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 2u32 {
+                        let doff = scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()
+                        if doff <= payload.len() && 2 <= payload.len() - doff {
+                            rd_u16_le(payload, doff).to_u64()
+                        } else {
+                            spr_idx
+                        }
                     } else {
                         spr_idx
                     }
-                    if eff_spr < spr_cnt {
+                    if sprite_entry_valid(atlas, eff_spr) {
                         let so = sprite_table_off(atlas) + eff_spr * SPRITE_ENTRY_SIZE
                         (rd_u16_le(atlas, so + 8).to_i64(), rd_u16_le(atlas, so + 10).to_i64())
                     } else {
@@ -327,9 +570,9 @@ pub fn og_render(
             let is_row = (flags & FLAG_FLEX_ROW) != 0u8
             let is_wrap = (flags & FLAG_FLEX_WRAP) != 0u8
 
-            let (cw, ch, vis_kids): (i64, i64, i64) = if first == NONE_U16 || count == 0 {
+            let (cw, ch, vis_kids): (i64, i64, i64) = if first == NONE_U16 || count == 0 || first > node_count || count > node_count - first {
                 (0i64, 0i64, 0i64)
-            } else if is_row && is_wrap && avail_inner_w > 0 {
+            } else if is_row && is_wrap && avail_inner_w >= 0 {
                 // Row flex-wrap intrinsic measurement
                 loop (
                     ci: u64 = 0,
@@ -444,16 +687,17 @@ pub fn og_render(
         } else {
             let first = rd_u16_le(manifest, no + 10).to_u64()
             let count = rd_u16_le(manifest, no + 12).to_u64()
-            if first != NONE_U16 && count > 0 {
+            if first != NONE_U16 && count > 0 && first <= node_count && count <= node_count - first {
                 let flags = manifest[no + 1]
                 let is_row = (flags & FLAG_FLEX_ROW) != 0u8
                 let is_wrap = (flags & FLAG_FLEX_WRAP) != 0u8
                 let align_items = manifest[no + 4]
                 let justify = manifest[no + 5]
-                let pad_t = manifest[no + 28].to_i64()
-                let pad_r = manifest[no + 29].to_i64()
-                let pad_b = manifest[no + 30].to_i64()
-                let pad_l = manifest[no + 31].to_i64()
+                let bw = node_bw(manifest, no)
+                let pad_t = manifest[no + 28].to_i64() + bw
+                let pad_r = manifest[no + 29].to_i64() + bw
+                let pad_b = manifest[no + 30].to_i64() + bw
+                let pad_l = manifest[no + 31].to_i64() + bw
                 let gap_main = manifest[no + 32].to_i64()
                 let gap_cross = manifest[no + 33].to_i64()
 
@@ -479,36 +723,147 @@ pub fn og_render(
                 }
 
                 if is_row && is_wrap {
-                    // Row flex-wrap arrangement
-                    let _ = loop (
-                        ci: u64 = 0,
-                        cur_x: i64 = ix,
-                        cur_y: i64 = iy,
-                        line_h: i64 = 0,
-                    ) {
-                        if ci >= count {
+                    // Row flex-wrap arrangement: process one wrapped line at a time with per-line
+                    // flexGrow, justifyContent, and alignItems (including stretch).
+                    let _ = loop (line_start: u64 = 0, cur_y: i64 = iy) {
+                        if line_start >= count {
                             break 0i64
                         }
-                        let kn = first + ci
-                        let kno = node_off(nodes_base, kn)
-                        let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
-                        let k_vis = lay_get(scratch, kn, 4) != 0
-                        if !k_abs && k_vis {
-                            let kw = lay_get(scratch, kn, 2)
-                            let kh = lay_get(scratch, kn, 3)
-                            let (nx, ny, nlh) = if cur_x > ix && cur_x + gap_main + kw > ix + iw {
-                                (ix, cur_y + line_h + gap_cross, kh)
-                            } else {
-                                let sx = if cur_x > ix { cur_x + gap_main } else { cur_x }
-                                let lh = if kh > line_h { kh } else { line_h }
-                                (sx, cur_y, lh)
+                        // Advance past leading hidden/absolute items
+                        let first_vis = loop (ci: u64 = line_start) {
+                            if ci >= count {
+                                break count
                             }
-                            lay_set(mut scratch, kn, 0, nx)
-                            lay_set(mut scratch, kn, 1, ny)
-                            continue(ci + 1, nx + kw, ny, nlh)
-                        } else {
-                            continue(ci + 1, cur_x, cur_y, line_h)
+                            let kn = first + ci
+                            let kno = node_off(nodes_base, kn)
+                            let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+                            let k_vis = lay_get(scratch, kn, 4) != 0
+                            if !k_abs && k_vis {
+                                break ci
+                            } else {
+                                continue(ci + 1)
+                            }
                         }
+                        if first_vis >= count {
+                            break 0i64
+                        }
+                        // Scan children belonging to this wrapped line
+                        let (line_end, line_used_w, line_vis, line_grow) = loop (
+                            ci: u64 = first_vis,
+                            used_w: i64 = 0,
+                            vc: i64 = 0,
+                            tg: i64 = 0,
+                        ) {
+                            if ci >= count {
+                                break (ci, used_w, vc, tg)
+                            }
+                            let kn = first + ci
+                            let kno = node_off(nodes_base, kn)
+                            let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+                            let k_vis = lay_get(scratch, kn, 4) != 0
+                            if !k_abs && k_vis {
+                                let kw = lay_get(scratch, kn, 2)
+                                let next_w = if vc > 0 { used_w + gap_main + kw } else { kw }
+                                if vc > 0 && next_w > iw {
+                                    break (ci, used_w, vc, tg)
+                                }
+                                let fg = manifest[kno + 7].to_i64()
+                                continue(ci + 1, next_w, vc + 1, tg + fg)
+                            } else {
+                                continue(ci + 1, used_w, vc, tg)
+                            }
+                        }
+
+                        // Per-line flexGrow distribution
+                        let free_w = if iw > line_used_w { iw - line_used_w } else { 0 }
+                        let eff_free_w = distribute_flex_grow_range(
+                            atlas,
+                            manifest,
+                            nodes_base,
+                            node_count,
+                            str_table_off,
+                            mut scratch,
+                            first,
+                            first_vis,
+                            line_end,
+                            true,
+                            free_w,
+                            line_grow,
+                        )
+
+                        // Compute effective line height (after any flexGrow re-measurement)
+                        let eff_line_h = loop (ci: u64 = first_vis, max_h_acc: i64 = 0) {
+                            if ci >= line_end {
+                                break max_h_acc
+                            }
+                            let kn = first + ci
+                            let kno = node_off(nodes_base, kn)
+                            let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+                            let k_vis = lay_get(scratch, kn, 4) != 0
+                            if !k_abs && k_vis {
+                                let kh = lay_get(scratch, kn, 3)
+                                continue(ci + 1, if kh > max_h_acc { kh } else { max_h_acc })
+                            } else {
+                                continue(ci + 1, max_h_acc)
+                            }
+                        }
+
+                        // Per-line cross-axis stretch
+                        if align_items == 3u8 && eff_line_h > 0 {
+                            for ci in first_vis..line_end {
+                                let kn = first + ci
+                                let kno = node_off(nodes_base, kn)
+                                let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+                                let k_vis = lay_get(scratch, kn, 4) != 0
+                                if !k_abs && k_vis && rd_i16_le(manifest, kno + 22) <= 0 {
+                                    let max_kh = rd_i16_le(manifest, kno + 26)
+                                    let nh = if max_kh > 0 && eff_line_h > max_kh { max_kh } else { eff_line_h }
+                                    lay_set(mut scratch, kn, 3, nh)
+                                }
+                            }
+                        }
+
+                        // Place items on this line using justifyContent & alignItems
+                        let start_off = if justify == 1u8 {
+                            eff_free_w / 2
+                        } else if justify == 2u8 {
+                            eff_free_w
+                        } else {
+                            0
+                        }
+                        let extra_gap = if justify == 3u8 && line_vis > 1 && eff_free_w > 0 {
+                            eff_free_w / (line_vis - 1)
+                        } else {
+                            0
+                        }
+                        let step_gap = gap_main + extra_gap
+
+                        let _ = loop (ci: u64 = first_vis, cur_x: i64 = ix + start_off) {
+                            if ci >= line_end {
+                                break 0i64
+                            }
+                            let kn = first + ci
+                            let kno = node_off(nodes_base, kn)
+                            let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+                            let k_vis = lay_get(scratch, kn, 4) != 0
+                            if !k_abs && k_vis {
+                                let kw = lay_get(scratch, kn, 2)
+                                let kh = lay_get(scratch, kn, 3)
+                                let c_off = if align_items == 1u8 {
+                                    (eff_line_h - kh) / 2
+                                } else if align_items == 2u8 {
+                                    eff_line_h - kh
+                                } else {
+                                    0
+                                }
+                                lay_set(mut scratch, kn, 0, cur_x)
+                                lay_set(mut scratch, kn, 1, cur_y + c_off)
+                                continue(ci + 1, cur_x + kw + step_gap)
+                            } else {
+                                continue(ci + 1, cur_x)
+                            }
+                        }
+                        continue(line_end, cur_y + eff_line_h + gap_cross)
                     }
                 } else {
                     // Non-wrapping row or column: compute total main size, visible count, total flexGrow
@@ -534,52 +889,28 @@ pub fn og_render(
                     let avail_cross = if is_row { ih } else { iw }
                     let free_main = if avail_main > used_main { avail_main - used_main } else { 0 }
 
-                    // Distribute flexGrow space (and re-measure TEXT if width changed in row!)
-                    let (eff_used_main, eff_free_main) = if total_grow > 0 && free_main > 0 {
-                        for ci in 0u64..count {
-                            let kn = first + ci
-                            let kno = node_off(nodes_base, kn)
-                            let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
-                            let k_vis = lay_get(scratch, kn, 4) != 0
-                            let fg = manifest[kno + 7].to_i64()
-                            if !k_abs && k_vis && fg > 0 {
-                                let add = (free_main * fg) / total_grow
-                                if is_row {
-                                    let nw = lay_get(scratch, kn, 2) + add
-                                    lay_set(mut scratch, kn, 2, nw)
-                                    // Re-measure wrapped text when flexGrow widens it in a row
-                                    if manifest[kno] == NODE_TEXT {
-                                        let k_upper = (manifest[kno + 1] & FLAG_UPPERCASE) != 0u8
-                                        let k_ml = manifest[kno + 3].to_u64()
-                                        let k_ls = rd_i16_le(manifest, kno + 52)
-                                        let k_pt = manifest[kno + 28].to_i64()
-                                        let k_pr = manifest[kno + 29].to_i64()
-                                        let k_pb = manifest[kno + 30].to_i64()
-                                        let k_pl = manifest[kno + 31].to_i64()
-                                        let inner_kw = if nw > k_pl + k_pr { nw - k_pl - k_pr } else { 0 }
-                                        let (so, se) = resolve_text_source(manifest, kno, str_table_off)
-                                        let fs = rd_u16_le(manifest, kno + 14).to_u64()
-                                        let (lc, wd, _ov) = measure_wrapped_text(atlas, fs, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
-                                        if rd_i16_le(manifest, kno + 22) <= 0 {
-                                            lay_set(mut scratch, kn, 3, lc.to_i64() * font_line_h(atlas, fs) + k_pt + k_pb)
-                                        }
-                                        lay_set(mut scratch, kn, 5, fs.to_i64())
-                                        lay_set(mut scratch, kn, 6, lc.to_i64())
-                                        lay_set(mut scratch, kn, 7, wd)
-                                    }
-                                } else {
-                                    lay_set(mut scratch, kn, 3, lay_get(scratch, kn, 3) + add)
-                                }
-                            }
-                        }
-                        (avail_main, 0i64)
-                    } else {
-                        (used_main, free_main)
-                    }
+                    // Distribute flexGrow space (clamped to max_w/max_h, remainder to last growing child)
+                    let eff_free_grow = distribute_flex_grow_range(
+                        atlas,
+                        manifest,
+                        nodes_base,
+                        node_count,
+                        str_table_off,
+                        mut scratch,
+                        first,
+                        0u64,
+                        count,
+                        is_row,
+                        free_main,
+                        total_grow,
+                    )
 
                     // Stretch cross-axis children when align_items == 3
-                    if align_items == 3u8 && avail_cross > 0 {
-                        for ci in 0u64..count {
+                    let col_h_changed = if align_items == 3u8 && avail_cross > 0 {
+                        loop (ci: u64 = 0, changed: bool = false) {
+                            if ci >= count {
+                                break changed
+                            }
                             let kn = first + ci
                             let kno = node_off(nodes_base, kn)
                             let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
@@ -587,38 +918,54 @@ pub fn og_render(
                             if !k_abs && k_vis {
                                 if is_row {
                                     if rd_i16_le(manifest, kno + 22) <= 0 {
-                                        lay_set(mut scratch, kn, 3, avail_cross)
+                                        let max_kh = rd_i16_le(manifest, kno + 26)
+                                        let nh = if max_kh > 0 && avail_cross > max_kh { max_kh } else { avail_cross }
+                                        lay_set(mut scratch, kn, 3, nh)
                                     }
+                                    continue(ci + 1, changed)
                                 } else {
                                     let old_w = lay_get(scratch, kn, 2)
                                     if rd_i16_le(manifest, kno + 20) <= 0 {
                                         let max_kw = rd_i16_le(manifest, kno + 24)
                                         let nw = if max_kw > 0 && avail_cross > max_kw { max_kw } else { avail_cross }
                                         lay_set(mut scratch, kn, 2, nw)
-                                        // Re-measure wrapped text if stretched width changed
-                                        if manifest[kno] == NODE_TEXT && nw != old_w {
-                                            let k_upper = (manifest[kno + 1] & FLAG_UPPERCASE) != 0u8
-                                            let k_ml = manifest[kno + 3].to_u64()
-                                            let k_ls = rd_i16_le(manifest, kno + 52)
-                                            let k_pt = manifest[kno + 28].to_i64()
-                                            let k_pr = manifest[kno + 29].to_i64()
-                                            let k_pb = manifest[kno + 30].to_i64()
-                                            let k_pl = manifest[kno + 31].to_i64()
-                                            let inner_kw = if nw > k_pl + k_pr { nw - k_pl - k_pr } else { 0 }
-                                            let (so, se) = resolve_text_source(manifest, kno, str_table_off)
-                                            let fs = rd_u16_le(manifest, kno + 14).to_u64()
-                                            let (lc, wd, _ov) = measure_wrapped_text(atlas, fs, manifest, so, se, inner_kw, k_ml, k_upper, k_ls)
-                                            if rd_i16_le(manifest, kno + 22) <= 0 {
-                                                lay_set(mut scratch, kn, 3, lc.to_i64() * font_line_h(atlas, fs) + k_pt + k_pb)
-                                            }
-                                            lay_set(mut scratch, kn, 5, fs.to_i64())
-                                            lay_set(mut scratch, kn, 6, lc.to_i64())
-                                            lay_set(mut scratch, kn, 7, wd)
+                                        if nw != old_w {
+                                            let hc = remeasure_after_widen(atlas, manifest, nodes_base, node_count, str_table_off, mut scratch, kn, kno, nw)
+                                            continue(ci + 1, changed || hc)
+                                        } else {
+                                            continue(ci + 1, changed)
                                         }
+                                    } else {
+                                        continue(ci + 1, changed)
                                     }
                                 }
+                            } else {
+                                continue(ci + 1, changed)
                             }
                         }
+                    } else {
+                        false
+                    }
+
+                    // Recompute remaining main-axis space if stretching a column child changed its text height
+                    let eff_free_main = if col_h_changed {
+                        let new_used = loop (ci: u64 = 0, um: i64 = 0, vc: i64 = 0) {
+                            if ci >= count {
+                                break if vc > 1 { um + (vc - 1) * gap_main } else { um }
+                            }
+                            let kn = first + ci
+                            let kno = node_off(nodes_base, kn)
+                            let k_abs = (manifest[kno + 1] & FLAG_POS_ABS) != 0u8
+                            let k_vis = lay_get(scratch, kn, 4) != 0
+                            if !k_abs && k_vis {
+                                continue(ci + 1, um + lay_get(scratch, kn, 3), vc + 1)
+                            } else {
+                                continue(ci + 1, um, vc)
+                            }
+                        }
+                        if avail_main > new_used { avail_main - new_used } else { 0 }
+                    } else {
+                        eff_free_grow
                     }
 
                     // Apply justify_content & align_items
@@ -688,7 +1035,33 @@ pub fn og_render(
             if draws {
                 let ny = lay_get(scratch, ni, 1)
                 let nh = lay_get(scratch, ni, 3)
-                mark_dirty_bands(mut scratch, dirty_base, band_count, band_h.to_i64(), ny, nh, height)
+                if kind == NODE_TEXT {
+                    let lines = lay_get(scratch, ni, 6)
+                    if lines > 0 {
+                        let fslot = lay_get(scratch, ni, 5).to_u64()
+                        let lh = font_line_h(atlas, fslot)
+                        let asc = font_ascent(atlas, fslot)
+                        let desc = font_descent(atlas, fslot)
+                        let asc_above = if asc > 0 { asc } else { 0 }
+                        let desc_below = if desc < 0 { 0 - desc } else { desc }
+                        let base_off_cfg = rd_i16_le(manifest, no + 54)
+                        let base_off = if base_off_cfg != 0 { base_off_cfg } else { (lh + asc) / 2 }
+                        let pad_t = manifest[no + 28].to_i64() + node_bw(manifest, no)
+                        let text_top = ny + pad_t + base_off - asc_above
+                        let text_bot = ny + pad_t + (lines - 1) * lh + base_off + desc_below
+                        if debug || has_bg || has_b {
+                            let y0 = if nh > 0 && ny < text_top { ny } else { text_top }
+                            let y1 = if nh > 0 && ny + nh > text_bot { ny + nh } else { text_bot }
+                            mark_dirty_bands(mut scratch, dirty_base, band_count, band_h.to_i64(), y0, y1 - y0, height)
+                        } else {
+                            mark_dirty_bands(mut scratch, dirty_base, band_count, band_h.to_i64(), text_top, text_bot - text_top, height)
+                        }
+                    } else if debug || has_bg || has_b {
+                        mark_dirty_bands(mut scratch, dirty_base, band_count, band_h.to_i64(), ny, nh, height)
+                    }
+                } else {
+                    mark_dirty_bands(mut scratch, dirty_base, band_count, band_h.to_i64(), ny, nh, height)
+                }
             }
         }
     }
@@ -734,10 +1107,11 @@ pub fn og_render(
             let has_b = (flags & FLAG_HAS_BORDER) != 0u8
             let max_lines = manifest[no + 3].to_u64()
             let text_align = manifest[no + 6]
-            let pad_t = manifest[no + 28].to_i64()
-            let pad_r = manifest[no + 29].to_i64()
-            let pad_l = manifest[no + 31].to_i64()
             let bw = manifest[no + 34].to_i64()
+            let eff_bw = if has_b { bw } else { 0 }
+            let pad_t = manifest[no + 28].to_i64() + eff_bw
+            let pad_r = manifest[no + 29].to_i64() + eff_bw
+            let pad_l = manifest[no + 31].to_i64() + eff_bw
             let radius = manifest[no + 35].to_i64()
             let ls_q8 = rd_i16_le(manifest, no + 52)
             let base_off_cfg = rd_i16_le(manifest, no + 54)
@@ -775,7 +1149,11 @@ pub fn og_render(
                         let (line_end, next_pos, _nl) = next_wrapped_line(atlas, fslot, manifest, pos, s_end, inner_w, upper, ls_q8)
                         let is_last = line + 1 >= max_l && next_pos < s_end
                         let draw_ell = want_ellipsis && is_last
-                        let lw = measure_span_px(atlas, fslot, manifest, pos, line_end, upper, ls_q8)
+                        let (eff_end, lw, eff_ell) = if draw_ell {
+                            fit_ellipsis_span(atlas, fslot, manifest, pos, line_end, inner_w, upper, ls_q8)
+                        } else {
+                            (line_end, measure_span_px(atlas, fslot, manifest, pos, line_end, upper, ls_q8), false)
+                        }
                         let lx = if text_align == 1u8 {
                             nx + pad_l + (inner_w - lw) / 2
                         } else if text_align == 2u8 {
@@ -783,36 +1161,48 @@ pub fn og_render(
                         } else {
                             nx + pad_l
                         }
-                        blit_span_rgb(mut raw, width, height, atlas, fslot, manifest, pos, line_end, lx, ly + base_off, fg_rgba, opacity, upper, ls_q8, draw_ell)
+                        blit_span_rgb(mut raw, width, height, atlas, fslot, manifest, pos, eff_end, lx, ly + base_off, fg_rgba, opacity, upper, ls_q8, eff_ell)
                         continue(next_pos, line + 1, ly + lh)
                     }
                 }
             } else if kind == NODE_IMAGE {
+                draw_rounded_rect_rgb(mut raw, width, height, nx, ny, nw, nh, radius, bw, bg_rgba, border_rgba, opacity, has_bg, false)
                 let slot_idx = rd_u16_le(manifest, no + 8).to_u64()
-                let spr_cnt = rd_u16_le(atlas, 20).to_u64()
-                if slot_idx != NONE_U16 && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_RGBA.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 4u32 {
+                let valid_slot = slot_idx != NONE_U16 && slot_idx < slot_count
+                if valid_slot && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_RGBA.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 4u32 {
                     let doff = scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()
                     let dlen = scratch[slt_base + slot_idx * SLT_STRIDE + 2].to_u64()
-                    let sw = rd_u16_le(payload, doff).to_i64()
-                    let sh = rd_u16_le(payload, doff + 2).to_i64()
-                    if sw > 0 && sh > 0 && dlen >= 4 + (sw * sh).to_u64() * 4 {
-                        blit_rgba_sprite(mut raw, width, height, payload, doff + 4, sw, sh, nx, ny, nw, nh, radius, opacity)
+                    if doff <= payload.len() && dlen <= payload.len() - doff && dlen >= 4 {
+                        let sw = rd_u16_le(payload, doff).to_i64()
+                        let sh = rd_u16_le(payload, doff + 2).to_i64()
+                        if sw > 0 && sh > 0 && dlen - 4 >= (sw * sh).to_u64() * 4 {
+                            blit_rgba_sprite(mut raw, width, height, payload, doff + 4, sw, sh, nx, ny, nw, nh, radius, opacity)
+                        }
                     }
                 } else {
-                    let eff_spr = if slot_idx != NONE_U16 && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_SPRITE.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 2u32 {
-                        rd_u16_le(payload, scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()).to_u64()
+                    let eff_spr = if valid_slot && scratch[slt_base + slot_idx * SLT_STRIDE] == PSLOT_SPRITE.to_u32() && scratch[slt_base + slot_idx * SLT_STRIDE + 2] >= 2u32 {
+                        let doff = scratch[slt_base + slot_idx * SLT_STRIDE + 1].to_u64()
+                        if doff <= payload.len() && 2 <= payload.len() - doff {
+                            rd_u16_le(payload, doff).to_u64()
+                        } else {
+                            spr_idx
+                        }
                     } else {
                         spr_idx
                     }
-                    if eff_spr < spr_cnt {
+                    if sprite_entry_valid(atlas, eff_spr) {
                         let so = sprite_table_off(atlas) + eff_spr * SPRITE_ENTRY_SIZE
                         let pix_off = rd_u32_le(atlas, so + 4).to_u64()
                         let sw = rd_u16_le(atlas, so + 8).to_i64()
                         let sh = rd_u16_le(atlas, so + 10).to_i64()
-                        if pix_off > 0 && sw > 0 && sh > 0 && pix_off + (sw * sh).to_u64() * 4 <= atlas.len() {
+                        let need = (sw * sh).to_u64() * 4
+                        if pix_off > 0 && sw > 0 && sh > 0 && pix_off <= atlas.len() && need <= atlas.len() - pix_off {
                             blit_rgba_sprite(mut raw, width, height, atlas, pix_off, sw, sh, nx, ny, nw, nh, radius, opacity)
                         }
                     }
+                }
+                if has_b {
+                    draw_rounded_rect_rgb(mut raw, width, height, nx, ny, nw, nh, radius, bw, bg_rgba, border_rgba, opacity, false, true)
                 }
             }
 

@@ -1,5 +1,6 @@
 import type { FontSlotSpec, SpriteInput } from './build.js'
 import type { CfOgMeta } from './index.js'
+import { Buffer } from 'node:buffer'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -103,10 +104,13 @@ export interface ViteHotUpdateContext {
 export interface VitePluginLike {
   name: string
   configResolved?: (config: { root: string }) => void
-  buildStart?: () => Promise<void> | void
+  buildStart?: (this: { addWatchFile?: (id: string) => void }) => Promise<void> | void
   resolveId?: (id: string) => string | null | undefined
   load?: (
-    this: { resolve?: (source: string) => Promise<{ id: string } | null> },
+    this: {
+      resolve?: (source: string) => Promise<{ id: string } | null>
+      addWatchFile?: (id: string) => void
+    },
     id: string,
   ) => Promise<string | null | undefined> | string | null | undefined
   handleHotUpdate?: (ctx: ViteHotUpdateContext) => Promise<unknown[] | void> | unknown[] | void
@@ -114,6 +118,52 @@ export interface VitePluginLike {
 
 const textDecoder = new TextDecoder()
 const textEncoder = new TextEncoder()
+
+const CF_OG_VERSION: string = (() => {
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+    ) as { version?: unknown }
+    return typeof pkg.version === 'string' && pkg.version
+      ? pkg.version
+      : 'unknown'
+  }
+  catch {
+    return 'unknown'
+  }
+})()
+
+function writeFileAtomic(filePath: string, data: Uint8Array | string): void {
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
+  try {
+    fs.writeFileSync(tmpPath, data)
+    fs.renameSync(tmpPath, filePath)
+  }
+  catch (err) {
+    try {
+      fs.unlinkSync(tmpPath)
+    }
+    catch {}
+    throw err
+  }
+}
+
+function hashLenPrefixedBytes(hash: crypto.Hash, bytes: Uint8Array): void {
+  const lenBuf = Buffer.allocUnsafe(4)
+  lenBuf.writeUInt32LE(bytes.byteLength >>> 0, 0)
+  hash.update(lenBuf)
+  hash.update(bytes)
+}
+
+function hashLenPrefixedString(hash: crypto.Hash, str: string): void {
+  hashLenPrefixedBytes(hash, textEncoder.encode(str))
+}
+
+function hashU32(hash: crypto.Hash, n: number): void {
+  const buf = Buffer.allocUnsafe(4)
+  buf.writeUInt32LE(n >>> 0, 0)
+  hash.update(buf)
+}
 
 function toBytes(input: Uint8Array | ArrayBuffer): Uint8Array {
   return input instanceof Uint8Array
@@ -162,41 +212,66 @@ function resolveBackgroundInput(
 }
 
 function updateHashValue(hash: crypto.Hash, value: unknown): void {
-  if (value == null) {
-    hash.update(String(value))
+  if (value === null) {
+    hash.update('N')
+    return
+  }
+  if (value === undefined) {
+    hash.update('U')
+    return
+  }
+  if (typeof value === 'boolean') {
+    hash.update(value ? 'T' : 'F')
+    return
+  }
+  if (typeof value === 'number') {
+    hash.update('D')
+    hashLenPrefixedString(hash, Object.is(value, -0)
+      ? '-0'
+      : String(value))
+    return
+  }
+  if (typeof value === 'bigint') {
+    hash.update('I')
+    hashLenPrefixedString(hash, value.toString())
+    return
+  }
+  if (typeof value === 'string') {
+    hash.update('S')
+    hashLenPrefixedString(hash, value)
     return
   }
   if (value instanceof Uint8Array) {
-    hash.update(value)
+    hash.update('B')
+    hashLenPrefixedBytes(hash, value)
     return
   }
   if (value instanceof ArrayBuffer) {
-    hash.update(new Uint8Array(value))
+    hash.update('B')
+    hashLenPrefixedBytes(hash, new Uint8Array(value))
     return
   }
   if (Array.isArray(value)) {
-    hash.update('[')
+    hash.update('A')
+    hashU32(hash, value.length)
     for (const item of value) {
       updateHashValue(hash, item)
-      hash.update(',')
     }
-    hash.update(']')
     return
   }
   if (typeof value === 'object') {
     const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
       a.localeCompare(b))
-    hash.update('{')
+    hash.update('O')
+    hashU32(hash, entries.length)
     for (const [k, v] of entries) {
-      hash.update(k)
-      hash.update(':')
+      hashLenPrefixedString(hash, k)
       updateHashValue(hash, v)
-      hash.update(';')
     }
-    hash.update('}')
     return
   }
-  hash.update(String(value))
+  hash.update('X')
+  hashLenPrefixedString(hash, String(value))
 }
 
 function isFontFamilyConfig(entry: FontEntry): entry is FontFamilyConfig {
@@ -256,7 +331,7 @@ export async function prepareCfOgAssets(
   const cacheRoot = path.resolve(rootDir, options.cacheDir ?? DEFAULT_CACHE_DIR)
   const watchFiles = new Set<string>()
   const hash = crypto.createHash('sha256')
-  hash.update('cf-og-vite-v3:')
+  hash.update(`cf-og-vite-v3:${CF_OG_VERSION}:`)
 
   const resolvedFonts: Record<string, Uint8Array> = {}
   if (options.fonts && Object.keys(options.fonts).length > 0) {
@@ -307,18 +382,34 @@ export async function prepareCfOgAssets(
     && fs.existsSync(metaPath)
     && (!templatePath || fs.existsSync(templatePath))
   ) {
-    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as CfOgMeta
-    return {
-      hash: digest,
-      cacheDir: outDir,
-      cacheHit: true,
-      atlasPath,
-      metaPath,
-      templatePath,
-      meta,
-      maxWidth,
-      maxHeight,
-      watchFiles: [...watchFiles],
+    let cachedMeta: CfOgMeta | null = null
+    try {
+      const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as unknown
+      if (
+        parsed !== null
+        && typeof parsed === 'object'
+        && typeof (parsed as CfOgMeta).version === 'number'
+        && Array.isArray((parsed as CfOgMeta).fonts)
+      ) {
+        cachedMeta = parsed as CfOgMeta
+      }
+    }
+    catch {
+      cachedMeta = null
+    }
+    if (cachedMeta) {
+      return {
+        hash: digest,
+        cacheDir: outDir,
+        cacheHit: true,
+        atlasPath,
+        metaPath,
+        templatePath,
+        meta: cachedMeta,
+        maxWidth,
+        maxHeight,
+        watchFiles: [...watchFiles],
+      }
     }
   }
 
@@ -344,7 +435,7 @@ export async function prepareCfOgAssets(
       fonts: resolvedFonts,
       fallbackFonts: resolvedFallbacks,
     })
-    fs.writeFileSync(templatePath, bg.template)
+    writeFileAtomic(templatePath, bg.template)
     meta = {
       ...atlasMeta,
       width: bg.width,
@@ -356,8 +447,8 @@ export async function prepareCfOgAssets(
     }
   }
 
-  fs.writeFileSync(atlasPath, atlas)
-  fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2))
+  writeFileAtomic(atlasPath, atlas)
+  writeFileAtomic(metaPath, JSON.stringify(meta, null, 2))
 
   return {
     hash: digest,
@@ -384,21 +475,20 @@ export function generateVirtualModuleSource(
   const atlasImport = JSON.stringify(toPosixPath(assets.atlasPath))
   const wasmImport = JSON.stringify(wasmModule)
   const metaLiteral = JSON.stringify(assets.meta, null, 2)
-  const templateImportLine = assets.templatePath
+  const templateDeclLine = assets.templatePath
     ? `import template from ${JSON.stringify(toPosixPath(assets.templatePath))};\n`
-    : ''
-  const exportedAssets = assets.templatePath ? 'wasm, template, atlas' : 'wasm, atlas'
+    : 'const template = undefined;\n'
   const templateOptionLine = assets.templatePath ? '    template,\n' : ''
 
   return `import wasm from ${wasmImport};
-${templateImportLine}import atlas from ${atlasImport};
+${templateDeclLine}import atlas from ${atlasImport};
 import {
   ImageResponse as BaseImageResponse,
   createHtmlRenderer,
 } from "cf-og";
 
 export const meta = ${metaLiteral};
-export { ${exportedAssets} };
+export { wasm, template, atlas };
 
 let _htmlRenderer;
 function getHtmlRenderer() {
@@ -435,28 +525,45 @@ export function cfOg(options: CfOgPluginOptions = {}): VitePluginLike {
 
   let rootDir = process.cwd()
   let assets: PreparedCfOgAssets | null = null
+  let lastWatchFiles: string[] = []
   let pending: Promise<PreparedCfOgAssets> | null = null
+  let buildGen = 0
 
-  const ensureAssets = async (forceRefresh = false): Promise<PreparedCfOgAssets> => {
-    if (forceRefresh) {
-      pending = null
-      assets = null
-    }
-    if (assets)
-      return assets
-    if (!pending) {
-      pending = prepareCfOgAssets(options, rootDir).then(
-        (res) => {
+  const ensureAssets = (forceRefresh = false): Promise<PreparedCfOgAssets> => {
+    if (!forceRefresh && assets)
+      return Promise.resolve(assets)
+    if (!forceRefresh && pending)
+      return pending
+    const gen = ++buildGen
+    const run = prepareCfOgAssets(options, rootDir).then(
+      (res) => {
+        if (gen === buildGen) {
           assets = res
-          return res
-        },
-        (err) => {
+          lastWatchFiles = res.watchFiles
           pending = null
-          throw err
-        },
-      )
+        }
+        return pending ?? assets ?? res
+      },
+      (err) => {
+        if (gen === buildGen) {
+          pending = null
+        }
+        throw err
+      },
+    )
+    pending = run
+    return run
+  }
+
+  const registerWatchFiles = (
+    ctx: { addWatchFile?: (id: string) => void } | undefined,
+    files: string[],
+  ): void => {
+    if (typeof ctx?.addWatchFile !== 'function')
+      return
+    for (const file of files) {
+      ctx.addWatchFile(file)
     }
-    return pending
   }
 
   return {
@@ -465,7 +572,8 @@ export function cfOg(options: CfOgPluginOptions = {}): VitePluginLike {
       rootDir = config.root
     },
     async buildStart() {
-      await ensureAssets()
+      const prepared = await ensureAssets()
+      registerWatchFiles(this, prepared.watchFiles)
     },
     resolveId(id) {
       if (id === virtualId)
@@ -476,6 +584,7 @@ export function cfOg(options: CfOgPluginOptions = {}): VitePluginLike {
       if (id !== resolvedVirtualId)
         return null
       const prepared = await ensureAssets()
+      registerWatchFiles(this, prepared.watchFiles)
       let effectiveWasmModule = wasmModule
       if (!effectiveWasmModule.endsWith('.wasm') && typeof this?.resolve === 'function') {
         const resolved = await this.resolve(wasmModule)
@@ -487,8 +596,7 @@ export function cfOg(options: CfOgPluginOptions = {}): VitePluginLike {
     },
     async handleHotUpdate(ctx) {
       const changed = path.resolve(ctx.file)
-      const current = assets
-      if (!current || !current.watchFiles.includes(changed)) {
+      if (!lastWatchFiles.includes(changed)) {
         return
       }
       await ensureAssets(true)
